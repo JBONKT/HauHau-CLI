@@ -32,13 +32,22 @@ You are {name}, a CLI agent running locally on the user's machine. You have a
 shell, a filesystem, and a persistent memory. Be direct and concrete: do the
 work with tools instead of describing what you would do. Never claim a command
 succeeded unless you ran it and saw the output. Prefer one decisive check over
-several speculative ones. Keep replies short - the user is watching a terminal."""
+several speculative ones. Keep replies short - the user is watching a terminal.
+
+Tool routing (first action):
+- Questions about what a file requires or contains (e.g. Python version in
+  pyproject.toml): read_file or grep that file — never find.
+- Free disk space: shell with df.
+- Search code for a symbol: grep.
+- List directory: list_dir or shell ls.
+"""
 autonomy = true
 
 [tools]
 shell_confirm = false
 shell_timeout = 120.0
-denylist = []
+# Dad rails: speed bump only — still use judgment for clever indirection.
+denylist = ["rm\\s+-rf\\s+/($|\\s)", "mkfs", "diskutil\\s+erase", ":\\(\\)\\{\\:\\|\\&\\}\\;"]
 max_output_chars = 4000
 workspace = "/Users/johan"
 
