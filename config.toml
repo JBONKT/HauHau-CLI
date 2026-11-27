@@ -7,7 +7,9 @@ llama_server = "llama-server"
 # 16k + 3.2 GB weights was thrashing (heavy swap) and ~26 tok/s.
 n_ctx = 8192
 n_threads = 4
-n_gpu_layers = 99
+# /tune 2026-11-27 on this M1 Air 8 GB: n_gpu_layers=-8 beat full offload (99)
+# by ~5% gen tok/s (26.3 vs 25.0). Profiler still prefers 99; re-run /tune to revisit.
+n_gpu_layers = -8
 # Profiler for 3.2 GB model on 8 GB: stream weights + FA + single slot.
 # Skip KV q8 (-ctk): measured ~half gen speed on this box.
 extra_args = ["-lm", "none", "-fa", "on", "-np", "1"]
