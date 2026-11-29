@@ -119,6 +119,9 @@ class Repl:
         self.session_path = session_path
         self.console = ui.console
         self.running = True
+        # Set by Runtime.start: the one place that knows how to build a registry
+        # for this configuration (and thus how `/skills reload` gets a new one).
+        self.registry_factory = None
 
     # --- helpers -------------------------------------------------------
     def _table(self, title: str, rows: list[tuple[str, str]]) -> None:
@@ -287,13 +290,21 @@ class Repl:
     def _reload_skills(self) -> None:
         """Re-scan the skill folders: a skill added while the app runs is usable
         on the next turn, because the prompt block and the tool both re-read."""
-        found, warnings = discover_skills(skill_dirs(self.cfg))
-        for warning in warnings:
-            note(self.console, f"skills: {warning}", WARN)
+        if not self.cfg.skills.enabled:
+            note(self.console, "skills are disabled in config.toml ([skills] enabled = false)", WARN)
+            found: list[Any] = []
+        else:
+            found, warnings = discover_skills(skill_dirs(self.cfg))
+            for warning in warnings:
+                note(self.console, f"skills: {warning}", WARN)
         before = {s.name for s in self.skills}
         after = {s.name for s in found}
-        self.skills = found
-        self.agent.skills = found
+        # In place: the prompt block and the `skill` tool were handed this very
+        # list, and swapping the object left the two disagreeing about what is
+        # installed.
+        self.skills[:] = found
+        self.agent.skills = self.skills
+        self.agent.registry = self._skills_registry()
         added, removed = sorted(after - before), sorted(before - after)
         parts = []
         if added:
@@ -301,6 +312,18 @@ class Repl:
         if removed:
             parts.append(f"removed {', '.join(removed)}")
         note(self.console, f"{len(found)} skills" + (f" ({'; '.join(parts)})" if parts else ""))
+
+    def _skills_registry(self):
+        """Rebuild the tool registry after a reload.
+
+        A `skill` tool built when there were no skills cannot appear from a
+        rescan of the skill list alone, so the registry has to be built again -
+        and with the same confirm gate the start-up registry had.
+        """
+        factory = self.registry_factory
+        if factory is None:  # a Repl built directly, as the tests do
+            return self.agent.registry
+        return factory(self.skills)
 
 
     def cmd_mem(self, arg: str) -> None:
@@ -966,6 +989,11 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="widget dashboard (chat, live stats, scrolling) instead of the full-screen frame",
     )
+    parser.add_argument(
+        "--term",
+        action="store_true",
+        help="HauTerm: block terminal with the agent beside it (exit status, AI on ctrl-g/ctrl-o)",
+    )
     parser.add_argument("--no-brain", action="store_true", help="disable persistent memory")
     parser.add_argument("--confirm", action="store_true", help="ask before every shell command")
     parser.add_argument("--think", action="store_true", help="enable the model's reasoning output")
@@ -1072,6 +1100,15 @@ def _pick_interface(args) -> tuple[Any, Any, Any, str]:
     ui = RichUI(console)
     term_console = console
     full_screen = _wants_full_screen() and not args.plain
+    if full_screen and args.term:
+        from . import term as term_mod
+
+        if not term_mod.supported():
+            raise _StartupError(2, "HauTerm needs a POSIX pty, which this platform does not have")
+        if not term_mod.available():
+            raise _StartupError(2, "HauTerm needs textual: .venv/bin/pip install 'hauhau[tui]'")
+        term_ui = term_mod.TermUI()
+        return term_ui.console, term_console, term_ui, "term"
     if full_screen and args.tui:
         try:
             from .dashboard import DashboardUI
@@ -1157,14 +1194,7 @@ class Runtime:
             note(self.console, f"system prompt v{self.adopted} active")
         self.journal = self._open_journal()
         self.skills = self._open_skills()
-        self.registry = build_registry(
-            self.cfg,
-            self.audit,
-            self.brain,
-            self.confirm if self.cfg.tools.shell_confirm else None,
-            journal=self.journal,
-            skills=self.skills,
-        )
+        self.registry = self._build_registry(self.skills)
         self.agent = Agent(self.cfg, self.client, self.registry, self.brain, self.audit, self.ui, skills=self.skills)
         self.learner = Learner(self.cfg, self.client, self.brain, self.audit)
         if self.session_warning:
@@ -1176,6 +1206,24 @@ class Runtime:
             self.cfg, self.client, self.manager, self.brain, self.learner, self.agent, self.audit,
             self.ui, self.session_path, prompts=self.prompts, profile=self.profile,
             journal=self.journal, skills=self.skills,
+        )
+        self.repl.registry_factory = self._build_registry
+
+    def _build_registry(self, skills):
+        """The tool registry for this configuration, built from scratch.
+
+        ``/skills reload`` builds it again through ``repl.registry_factory``:
+        a skill that arrived while the app ran must reach both the prompt and
+        the ``skill`` tool, and a start-up registry with no skills has no tool
+        to rescan into.
+        """
+        return build_registry(
+            self.cfg,
+            self.audit,
+            self.brain,
+            self.confirm if self.cfg.tools.shell_confirm else None,
+            journal=self.journal,
+            skills=skills,
         )
 
     def _open_skills(self):
@@ -1478,11 +1526,41 @@ class Runtime:
         return 1 if failed else 0
 
     def run(self) -> int:
+        if self.mode == "term":
+            return self._run_term()
         if self.mode == "dashboard":
             return self._run_dashboard()
         if self.mode == "screen":
             return self._run_screen()
         return self._run_plain()
+
+    def _run_term(self) -> int:
+        """HauTerm: the terminal blocks, and the agent in the pane beside them."""
+        from . import term as term_mod
+
+        # Start the shell before the app's threads exist: forkpty() in a
+        # multi-threaded process is the one place this file cannot be careful
+        # enough, so the common path forks in a quiet process.
+        shell = term_mod.PtyShell(cwd=self.cfg.workspace, timeout=self.cfg.tools.shell_timeout)
+        try:
+            shell.start()
+        except term_mod.ShellDied as exc:
+            note(self.term_console, f"HauTerm: {exc}", WARN)
+
+        window = term_mod.make_app()(
+            self.ui,
+            submit=self.submit,
+            restart_backend=self.restart_backend,
+            should_exit=lambda: not self.repl.running,
+            stats=self.dashboard_stats,
+            shell=shell,
+        )
+        try:
+            window.run()
+        finally:
+            self.finish()
+            note(self.term_console, "bye")
+        return 0
 
     def _run_dashboard(self) -> int:
         from . import suggest as suggest_mod

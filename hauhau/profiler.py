@@ -161,11 +161,15 @@ def recommend(profile: HardwareProfile, model_bytes: int = 0) -> dict:
     if profile.metal:
         flags.extend(["-fa", "on"])
         reasons.append("flash attention on Metal")
-    if profile.ram_gb and profile.ram_gb <= 8:
-        # Stream weights when the model is a large share of unified memory.
-        if model_bytes and model_bytes / 1024**3 > profile.ram_gb * 0.35:
-            flags = ["-lm", "none", *flags]
-            reasons.append("stream weights from SSD to leave RAM for the OS")
+    # Stream weights when the model is a large share of unified memory.
+    if (
+        profile.ram_gb
+        and profile.ram_gb <= 8
+        and model_bytes
+        and model_bytes / 1024**3 > profile.ram_gb * 0.35
+    ):
+        flags = ["-lm", "none", *flags]
+        reasons.append("stream weights from SSD to leave RAM for the OS")
     rec["extra_args"] = (flags, "; ".join(reasons))
 
     if model_bytes and profile.ram_gb and model_bytes / 1024**3 > profile.ram_gb * 0.5:

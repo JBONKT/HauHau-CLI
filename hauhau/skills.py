@@ -22,7 +22,27 @@ _SLUG = re.compile(r"^[a-z0-9][a-z0-9-]{0,63}$")
 # The resident prompt carries one line per skill, so a description copied from a
 # long document must not push the conversation out of a small context window.
 DESCRIPTION_CHARS = 180
+# The resident index is a routing hint, not a manual: a long description reads
+# like an answer to a small model, which then skips the tool call that would have
+# produced the fact.
+TRIGGER_CHARS = 110
 MAX_LISTED = 40
+
+# The sentence a description ends with - "Use when …" - is the routing cue the
+# index exists for, so a clip keeps it and shortens the front instead.
+_TRIGGER_MARKERS = ("use ", "använd ")
+
+
+def _trigger_clause(line: str) -> str:
+    """The trailing "Use when …" sentence of a description, or ''."""
+    lowered = line.lower()
+    for marker in _TRIGGER_MARKERS:
+        if lowered.startswith(marker):
+            return line
+        index = lowered.rfind(". " + marker)
+        if index != -1:
+            return line[index + 2:]
+    return ""
 
 
 class SkillError(ValueError):
@@ -42,9 +62,20 @@ class Skill:
         return self.path.parent
 
     def summary(self, width: int = DESCRIPTION_CHARS) -> str:
-        """One prompt line's worth of the description."""
+        """One prompt line's worth of the description, cue intact.
+
+        Clipping from the end cut "Use when …" off every built-in, which is the
+        one sentence the prompt tells the model to route on: the budget goes to
+        the cue and the head is shortened instead.
+        """
         line = " ".join(self.description.split())
-        return line if len(line) <= width else line[: width - 1].rstrip() + "…"
+        if len(line) <= width:
+            return line
+        cue = _trigger_clause(line)
+        if cue and len(cue) + 2 < width:
+            head = line[: width - len(cue) - 2].rstrip(" ,;-")
+            return f"{head}… {cue}"
+        return line[: width - 1].rstrip() + "…"
 
 
 def _scalar(value: str) -> str:
@@ -223,15 +254,20 @@ def prompt_block(skills: list[Skill]) -> str:
 
     The instruction line matters more than the list: a small model tends to
     improvise a procedure it has never seen and only then look for the skill.
+    It also tends to answer from the *description* - measured on this machine,
+    a 16-skill index without the "a skill says how, only a tool says what" clause
+    dropped the eval from 12/12 to 7/12, all failures being prose instead of a
+    tool call.
     """
     if not skills:
         return ""
     lines = [
-        "Skills: procedures installed on this machine. When a task matches one, load it with "
-        "the skill tool *before* acting - the procedure beats improvising."
+        "Skills: procedures installed on this machine. Load the matching one with the skill "
+        "tool *before* acting - but a skill says *how*, and only a tool call says *what*: for "
+        "any fact about the system, call the tool first. Never answer a lookup from this list."
     ]
     shown = skills[:MAX_LISTED]
-    lines.extend(f"- {s.name}: {s.summary()}" for s in shown)
+    lines.extend(f"- {s.name}: {s.summary(TRIGGER_CHARS)}" for s in shown)
     hidden = len(skills) - len(shown)
     if hidden:
         lines.append(f"- ({hidden} more installed; /skills lists every one)")

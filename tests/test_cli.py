@@ -376,6 +376,26 @@ class TestSkillsCommand(ReplTestCase):
         self.assertNotIn("demo", [s.name for s in self.repl.skills])
         self.assertIn("removed demo", self.text())
 
+    def test_reload_builds_the_skill_tool_that_startup_never_had(self) -> None:
+        self.repl.registry_factory = lambda skills: build_registry(
+            self.cfg, self.audit, self.brain, skills=skills
+        )
+        self.assertNotIn("skill", self.agent.registry.names())
+        folder = self.cfg.data_dir / "skills" / "later"
+        folder.mkdir(parents=True)
+        (folder / "SKILL.md").write_text(
+            "---\nname: later\ndescription: arrived while running\n---\nbody\n", encoding="utf-8"
+        )
+        self.repl.handle("/skills reload")
+        self.assertIn("skill", self.agent.registry.names(), "a reload must reach the registry")
+
+    def test_reload_honours_a_disabled_skills_config(self) -> None:
+        self.cfg.skills.enabled = False
+        self.repl.skills = [self.skill]
+        self.repl.handle("/skills reload")
+        self.assertEqual(self.repl.skills, [], "disabled skills must not come back")
+        self.assertIn("disabled", self.text())
+
 
 class TestInterfaceCommands(ReplTestCase):
     def test_status_shows_the_essentials_on_one_screen(self) -> None:

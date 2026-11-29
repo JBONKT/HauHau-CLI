@@ -211,6 +211,7 @@ Runtime state — memory, audit log, sessions, snapshots, server log — lives i
 hauhau                              # interactive (full-screen UI on a real tty)
 hauhau --plain                      # streaming UI (also used when piped / TERM=dumb)
 hauhau --tui                        # Textual dashboard (needs hauhau[tui])
+hauhau --term                       # HauTerm: block terminal + the agent beside it
 hauhau "what is in my Downloads?"   # one-shot: one turn, then exit
 hauhau --resume last "continue"     # pick up the previous session
 hauhau --resume SESSION_ID          # named session under ~/.hauhau/sessions
@@ -241,6 +242,7 @@ Inside an interactive session, type `/help` for slash commands (`/model`,
 | `--no-server` | Never start `llama-server` |
 | `--plain` | Stream interface instead of full-screen |
 | `--tui` | Widget dashboard instead of full-screen frame |
+| `--term` | HauTerm: block terminal with the agent in the pane beside it |
 | `--no-brain` | Disable persistent memory |
 | `--confirm` | Confirm before every shell command |
 | `--think` | Enable the model’s reasoning output |
@@ -258,6 +260,36 @@ Inside an interactive session, type `/help` for slash commands (`/model`,
 | Full screen (default) | Real tty, not `--plain`/`--tui` | `prompt_toolkit` fixed frame |
 | Stream (`--plain`) | Flag, pipe, or `TERM=dumb` | `rich` line-oriented |
 | Dashboard (`--tui`) | Explicit flag | `textual` (optional extra) |
+| HauTerm (`--term`) | Explicit flag | `textual` + a POSIX pty |
+
+### HauTerm
+
+`hauhau --term` is a block terminal: every command becomes a block (the command,
+its output, a chip with the exit status and the time) instead of one endless
+scrollback, and the agent sits in the pane to the right with the same tools,
+memory and skills as everywhere else.
+
+| Key | What it does |
+|---|---|
+| `ai <fråga>` / `?<fråga>` | ask the agent; the answer streams in the right pane |
+| `ctrl-g` | explain the last failure and give the command that fixes it |
+| `ctrl-o` | propose the next command from cwd, last command and its output |
+| `ctrl-y` | copy the last block to the clipboard |
+| `ctrl-l` / `ctrl-t` | clear the terminal / show or hide the agent pane |
+| `:hjälp`, `:block`, `:kör N`, `:kopiera N`, `:cd <dir>`, `:rensa`, `:avsluta` | the command palette |
+| `f1` | the same key list |
+
+One long-lived `zsh` runs under a PTY, so `cd` and `export` persist between
+blocks, and the shell prints an end marker carrying `$?` and `$PWD` - that is
+where the exit chip and the header's directory come from. The PTY is the shell's
+controlling terminal, so Ctrl-C is a real `SIGINT` to the running command; a
+command that ignores it gets a fresh shell rather than leaving later blocks
+misaligned. Output is captured as lines with ANSI intact, so this is a block
+terminal, not a screen emulator: full-screen curses programs (`vim`, `top`) need
+a real terminal.
+
+Checked without a model: `.venv/bin/python scripts/term_check.py` drives the
+widget tree with real key presses (13 checks).
 
 For scripts and CI, prefer `--plain` so output is ordinary stdout. Bare
 `--profile` can look empty when a full-screen console is selected without a live

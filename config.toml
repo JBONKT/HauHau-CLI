@@ -23,7 +23,7 @@ think = false
 
 [agent]
 name = "Hauhau"
-max_steps = 10
+max_steps = 12
 # Must stay <= n_ctx/2 so /tune ctx_floor does not force 10k+ again.
 context_budget_tokens = 4000
 keep_recent_turns = 4
@@ -34,11 +34,13 @@ work with tools instead of describing what you would do. Never claim a command
 succeeded unless you ran it and saw the output. Prefer one decisive check over
 several speculative ones. Keep replies short - the user is watching a terminal.
 
+Project files live under /Users/johan/HauHau-CLI (not bare $HOME).
+
 Tool routing (first action):
 - Questions about what a file requires or contains (e.g. Python version in
   pyproject.toml): read_file or grep that file — never find.
 - Free disk space: shell with df.
-- Search code for a symbol: grep.
+- Search code for a symbol: grep (always pass a project path).
 - List directory: list_dir or shell ls.
 """
 autonomy = true
@@ -49,7 +51,7 @@ shell_timeout = 120.0
 # Dad rails: speed bump only — still use judgment for clever indirection.
 denylist = ["rm\\s+-rf\\s+/($|\\s)", "mkfs", "diskutil\\s+erase", ":\\(\\)\\{\\:\\|\\&\\}\\;"]
 max_output_chars = 4000
-workspace = "/Users/johan"
+workspace = "/Users/johan/HauHau-CLI"
 
 [brain]
 enabled = true
@@ -58,7 +60,7 @@ half_life_days = 30.0
 dedupe_jaccard = 0.9
 dedupe_containment = 0.8
 # Smaller inject = faster prompt on 8 GB; top_k still 5 for second-brain use.
-inject_max_chars = 1200
+inject_max_chars = 2000
 embeddings_url = ""
 embeddings_model = "embeddinggemma-300m"
 
