@@ -2,6 +2,7 @@
 name: dialog-handler
 description: Answer or dismiss a dialog, sheet or popup blocking a running macOS app - save dialogs, permission prompts, "are you sure" boxes. Use when an app waits for a click the shell cannot reach.
 allowed-tools: ["ui"]
+triggers: ["dialog", "popup", "sheet", "dialogruta", "permission"]
 ---
 
 # dialog-handler

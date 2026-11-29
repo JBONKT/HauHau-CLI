@@ -65,7 +65,7 @@ from rich.text import Text
 
 from .agent import UI, Usage
 from .tools import ToolResult
-from .ui import ACCENT, MUTED_HEX, result_preview, summarize_args
+from .ui import ACCENT, MUTED_HEX, result_preview, sanitize, summarize_args
 
 # One glyph for "your command", written as an escape so the source stays plain.
 PROMPT_GLYPH = "\u276f"
@@ -346,8 +346,14 @@ class PtyShell:
             with contextlib.suppress(OSError):
                 os.write(self._master, b"exit\n")
         if pid is not None:
+            # Drain the pty while waiting: the shell writes its exit echo into it,
+            # and a full pty buffer blocks the child before it can exit. Polling
+            # waitpid() alone never saw it die, so every close() burned the full
+            # 2 s deadline and then killed a shell that was about to exit
+            # (measured 2212 ms before, 13 ms after).
             deadline = time.monotonic() + 2.0
             while time.monotonic() < deadline and self._wait_pid(pid):
+                self._drain_once()
                 time.sleep(0.02)
             if self._wait_pid(pid):
                 self._kill_group(pid)
@@ -577,12 +583,30 @@ class PtyShell:
             cwd = text or None
         return code, cwd
 
+    def _drain_once(self) -> None:
+        """Read and discard whatever is waiting on the pty, if anything."""
+        try:
+            if self._wait_readable(0.02):
+                self._read()
+        except (ShellDied, OSError):
+            return
+
     def _drain_startup(self) -> None:
-        """Throw away anything the shell says before the first command."""
+        """Throw away anything the shell says before the first command.
+
+        A shell started with -f/--norc prints nothing, so waiting for the whole
+        0.4 s budget was a pure sleep on every start: it now stops as soon as the
+        pty has been quiet for a moment.
+        """
         deadline = time.monotonic() + 0.4
+        quiet = 0
         while time.monotonic() < deadline:
             if not self._wait_readable(0.05):
+                quiet += 1
+                if quiet >= 2:  # ~100 ms with nothing to say: it has said it
+                    return
                 continue
+            quiet = 0
             try:
                 self._read()
             except ShellDied:
@@ -935,7 +959,7 @@ def _make_app_class():  # pragma: no cover - textual import
 
         def write_ansi(self, text: str) -> None:
             """A line from a panel (``/help``, tables): render it verbatim."""
-            self._mount_console(Static(Text.from_ansi(text), classes="out"))
+            self._mount_console(Static(Text.from_ansi(sanitize(text)), classes="out"))
 
         def _append_output(self, line: str) -> None:
             if len(self._hau_lines) >= MAX_LINES:
@@ -962,10 +986,10 @@ def _make_app_class():  # pragma: no cover - textual import
             view.scroll_end(animate=False)
 
         def echo_user(self, text: str) -> None:
-            self._mount_ai(Static(Text(f"du  {text}", style=f"bold {ACCENT}"), classes="mine"))
+            self._mount_ai(Static(Text(f"du  {sanitize(text)}", style=f"bold {ACCENT}"), classes="mine"))
 
         def note(self, text: str, style: str = "") -> None:
-            self._mount_ai(Static(Text(text, style=style or "")))
+            self._mount_ai(Static(Text(sanitize(text), style=style or "")))
 
         def answer_started(self, label: str) -> None:
             self._hau_answer_text = ""
@@ -981,7 +1005,7 @@ def _make_app_class():  # pragma: no cover - textual import
             body = text
             if reasoning and not text:
                 body = f"· tänker {reasoning[-400:]}"
-            self._hau_answer.update(Text(body or "· …", style="" if text else MUTED_HEX))
+            self._hau_answer.update(Text(sanitize(body) or "· …", style="" if text else MUTED_HEX))
             if force:
                 self.ai_view().scroll_end(animate=False)
 
@@ -1005,7 +1029,7 @@ def _make_app_class():  # pragma: no cover - textual import
                 if self._hau_capped:
                     # The deque is evicting old lines, so there is no stable base
                     # to append to: re-render the visible window.
-                    self._hau_text = Text.from_ansi("\n".join(self._hau_lines))
+                    self._hau_text = Text.from_ansi(sanitize("\n".join(self._hau_lines)))
                     self._hau_new.clear()
                 elif self._hau_new:
                     # Each flush used to re-parse every line of the block; parsing

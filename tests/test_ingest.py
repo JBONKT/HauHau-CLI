@@ -207,7 +207,8 @@ class TestEnsureApp(unittest.TestCase):
 
         ingest.subprocess.run = fake
         try:
-            ingest._ensure_app("Calendar")
+            with mock.patch.object(ingest.time, "sleep"):
+                ingest._ensure_app("Calendar")
         finally:
             ingest.subprocess.run = original
         self.assertEqual(calls[0][:2], ["pgrep", "-qx"])

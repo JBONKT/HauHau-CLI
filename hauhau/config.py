@@ -6,9 +6,11 @@ deliberately separate from the repo so it is git-ignored and survives upgrades.
 
 from __future__ import annotations
 
+import contextlib
 import math
 import os
 import re
+import shutil
 import tomllib
 import urllib.parse
 from dataclasses import MISSING, dataclass, field, fields, is_dataclass
@@ -36,6 +38,21 @@ class ModelConfig:
     n_gpu_layers: int = 99
     extra_args: list[str] = field(default_factory=list)
     startup_timeout: float = 120.0
+    # The KV cache is the only part of the window that costs RAM per token:
+    # measured on this model, 70 KB/token at f16 and 37 KB/token at q8_0, so
+    # q8_0 buys twice the window for the same memory. Flash attention is
+    # required for a quantised cache, and it is on.
+    cache_type_k: str = "f16"
+    cache_type_v: str = "f16"
+    # llama-server can keep a slot's KV cache on disk and reuse it: the prompt
+    # then costs a disk read instead of a full prefill (~4-8 s here). Empty
+    # disables it; the manager creates and trims the folder.
+    slot_save_path: str = ""
+    slot_keep: int = 4
+    # Measured for the model in config.toml (35 layers, 1 KV head, 512+512 per
+    # layer): 70 KB per token in f16, 37 in q8_0. /context uses it to show what
+    # the window costs in RAM, which is the number that decides n_ctx on 8 GB.
+    kv_kb_per_token: float = 70.0
 
 
 @dataclass
@@ -63,7 +80,17 @@ class ToolConfig:
     shell_confirm: bool = False
     shell_timeout: float = 120.0
     denylist: list[str] = field(default_factory=list)
+    # web_fetch: on by default because reading a page is the difference between
+    # answering and guessing; loopback stays refused so a model-written URL
+    # cannot reach this machine's own services unless the user says so.
+    web: bool = True
+    web_timeout: float = 10.0
+    web_max_chars: int = 12000
+    allow_loopback: bool = False
     max_output_chars: int = 8000
+    # Seconds a grep may spend scanning; a single catastrophic regex cannot be
+    # interrupted, so the tool returns what it found when this passes.
+    grep_timeout: float = 10.0
     workspace: str = ""
 
 
@@ -102,6 +129,10 @@ class SkillsConfig:
 
     enabled: bool = True
     dirs: list[str] = field(default_factory=list)
+    # off: the model picks a skill from the index alone. hint: a deterministic
+    # keyword router names the skill in the prompt. load: the routed body is
+    # injected whole, so the skill tool round-trip disappears.
+    router: str = "hint"
 
 
 @dataclass
@@ -270,6 +301,9 @@ def _sanity(cfg: Config) -> list[str]:
         if current < minimum:
             warnings.append(f"{dotted} must be >= {minimum}; using {minimum}")
             setattr(getattr(cfg, section), name, minimum)
+    if cfg.skills.router not in ("off", "hint", "load"):
+        warnings.append(f"skills.router must be off, hint or load (got {cfg.skills.router!r}); using hint")
+        cfg.skills.router = "hint"
     if cfg.model.server_url and not cfg.model.server_url.startswith(("http://", "https://")):
         warnings.append(
             f"model.server_url should start with http:// (got {cfg.model.server_url!r}); "
@@ -283,7 +317,86 @@ def _sanity(cfg: Config) -> list[str]:
             "using http://127.0.0.1:8080"
         )
         cfg.model.server_url = "http://127.0.0.1:8080"
+    # llama_server and extra_args go straight into Popen's argv, and the config
+    # file sits inside the model's write scope whenever the workspace is ~ or a
+    # project folder. An agent that can write the config could otherwise pick
+    # the binary that starts with the next session.
+    warnings.extend(_binary_problems(cfg))
     return warnings
+
+
+def _binary_problems(cfg: Config) -> list[str]:
+    """Keep ``model.llama_server`` and ``extra_args`` free of agent-writable paths.
+
+    Both go straight into ``Popen`` argv, and the config file lives inside the
+    model's write scope whenever the workspace is ``~`` or a project folder. An
+    agent that can write the config could otherwise choose the binary that runs
+    with the next session, so a path the agent can write is refused here.
+    """
+    warnings: list[str] = []
+    data_root = Path(cfg.data_dir).expanduser().resolve()
+    binary = (cfg.model.llama_server or "").strip()
+    if not binary:
+        warnings.append("model.llama_server is empty; using llama-server from $PATH")
+        cfg.model.llama_server = "llama-server"
+        return warnings
+    candidate = Path(binary).expanduser()
+    resolved = (
+        candidate.resolve() if candidate.is_absolute() else Path(shutil.which(binary) or "").resolve()
+    )
+    inside = resolved and data_root in resolved.parents
+    missing = candidate.is_absolute() and not (resolved.is_file() and os.access(resolved, os.X_OK))
+    if inside or missing:
+        why = (
+            f"points inside the agent's own data dir ({data_root})"
+            if inside
+            else "is not an executable file"
+        )
+        warnings.append(f"model.llama_server {binary!r} {why}; using llama-server from $PATH")
+        cfg.model.llama_server = "llama-server"
+    kept: list[str] = []
+    for arg in cfg.model.extra_args:
+        if (
+            isinstance(arg, str)
+            and arg.startswith("/")
+            and not arg.startswith("/dev/")
+            and data_root in Path(arg).expanduser().resolve().parents
+        ):
+            warnings.append(f"model.extra_args entry {arg!r} is inside the agent's data dir; dropped")
+            continue
+        kept.append(arg)
+    cfg.model.extra_args = kept
+    return warnings
+
+
+# Prompt tokens a request spends before the conversation starts: the system
+# prompt, the skill index and the sixteen tool schemas. Measured on this build
+# (1095 + 1549); the headroom covers a personality edit and a growth in skills.
+PROMPT_OVERHEAD_TOKENS = 2800
+
+
+def clamp_context_budget(cfg: Config, server_n_ctx: int | None) -> tuple[int, str]:
+    """Cap ``agent.context_budget_tokens`` at what the running server can take.
+
+    ``model.n_ctx`` is what this build would *start* llama-server with, not what
+    the server answering on port 8080 was started with. An app that outlives a
+    config change therefore sent prompts past the window and llama-server
+    answered ``request (8245 tokens) exceeds the available context size (8192)``
+    - a whole turn lost to a number nobody compared. Returns the budget in use
+    and a warning, empty when the config already fits.
+    """
+    if not server_n_ctx or server_n_ctx <= 0:
+        return cfg.agent.context_budget_tokens, ""
+    fits = max(200, server_n_ctx - cfg.generation.max_tokens - PROMPT_OVERHEAD_TOKENS)
+    if fits >= cfg.agent.context_budget_tokens:
+        return cfg.agent.context_budget_tokens, ""
+    warning = (
+        f"llama-server has {server_n_ctx} tokens of context but config says "
+        f"{cfg.model.n_ctx}; conversation budget lowered to {fits} "
+        f"(restart the app to use n_ctx = {cfg.model.n_ctx})"
+    )
+    cfg.agent.context_budget_tokens = fits
+    return fits, warning
 
 
 def _url_problem(url: str) -> str:
@@ -315,10 +428,15 @@ def load(path: str | os.PathLike[str] | None = None) -> tuple[Config, list[str]]
         if not target.is_file():
             raise FileNotFoundError(f"config file not found: {target}")
     else:
-        for candidate in (Path("config.toml"), Path(os.path.expanduser("~/.hauhau/config.toml"))):
-            if candidate.is_file():
-                target = candidate
-                break
+        # Only the user's own config is trusted implicitly. A config.toml in
+        # the current directory could come from a cloned repo, and its values
+        # reach subprocess argv (llama_server) - so it is used only when passed
+        # explicitly with --config.
+        if Path("config.toml").is_file():
+            warnings.append("ignoring ./config.toml - pass --config config.toml to use it")
+        target = Path(os.path.expanduser("~/.hauhau/config.toml"))
+        if not target.is_file():
+            target = None
 
     if target is not None:
         try:
@@ -421,6 +539,23 @@ def _patch(text: str, cfg: Config) -> str:
             index += 1
             out.append(f"{key.group(1)}{name} = {_fmt(value)}")
             continue
+        if rest.startswith("'''") and "'''" not in rest[3:]:
+            # Same for literal multi-line strings.
+            index += 1
+            while index < len(lines) and "'''" not in lines[index]:
+                index += 1
+            index += 1
+            out.append(f"{key.group(1)}{name} = {_fmt(value)}")
+            continue
+        if rest.startswith("[") and rest.count("[") > rest.count("]"):
+            # A multi-line array: replacing only its first line orphans the
+            # remaining items and produces invalid TOML. Skip to the close.
+            index += 1
+            while index < len(lines) and "]" not in lines[index]:
+                index += 1
+            index += 1
+            out.append(f"{key.group(1)}{name} = {_fmt(value)}")
+            continue
         out.append(f"{key.group(1)}{name} = {_fmt(value)}")
         index += 1
 
@@ -437,7 +572,14 @@ def _patch(text: str, cfg: Config) -> str:
             out.extend(["", f"[{f.name}]", *block])
         else:
             out[at:at] = block
-    return "\n".join(out) + "\n"
+    patched = "\n".join(out) + "\n"
+    try:
+        tomllib.loads(patched)
+    except tomllib.TOMLDecodeError:
+        # Never leave the user with a config that fails to parse: fall back to
+        # a clean regeneration (comments are lost, but the app still starts).
+        return dumps(cfg)
+    return patched
 
 
 def _section_end(lines: list[str], name: str) -> int | None:
@@ -464,6 +606,16 @@ def save(cfg: Config, path: str | os.PathLike[str] | None = None) -> Path:
     target = Path(os.path.expanduser(str(path))) if path else default
     target.parent.mkdir(parents=True, exist_ok=True)
     existing = target.read_text(encoding="utf-8") if target.is_file() else None
-    target.write_text(_patch(existing, cfg) if existing else dumps(cfg), encoding="utf-8")
+    text = _patch(existing, cfg) if existing else dumps(cfg)
+    tmp = target.with_suffix(target.suffix + ".tmp")
+    tmp.write_text(text, encoding="utf-8")
+    try:
+        os.replace(tmp, target)  # atomic: a crash mid-write can never truncate the config
+    except BaseException:
+        # A failed replace used to leave config.toml.tmp behind, next to a config
+        # that still says what it said before - confusing at best.
+        with contextlib.suppress(OSError):
+            tmp.unlink()
+        raise
     cfg.source = target
     return target

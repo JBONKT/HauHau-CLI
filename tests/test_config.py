@@ -4,9 +4,18 @@ import os
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from hauhau import config as config_mod
-from hauhau.config import Config, ConfigError, _sanity, _type_ok, load
+from hauhau.config import (
+    PROMPT_OVERHEAD_TOKENS,
+    Config,
+    ConfigError,
+    _sanity,
+    _type_ok,
+    clamp_context_budget,
+    load,
+)
 
 
 class ConfigTestCase(unittest.TestCase):
@@ -270,3 +279,162 @@ class TestGgufDiscovery(ConfigTestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestContextClamp(unittest.TestCase):
+    """The server's real window wins over the configured one."""
+
+    def test_a_smaller_server_window_lowers_the_budget(self) -> None:
+        cfg = Config()
+        cfg.model.n_ctx = 12288
+        cfg.agent.context_budget_tokens = 6000
+        budget, warning = clamp_context_budget(cfg, 8192)
+        self.assertEqual(budget, 8192 - cfg.generation.max_tokens - PROMPT_OVERHEAD_TOKENS)
+        self.assertEqual(cfg.agent.context_budget_tokens, budget)
+        self.assertIn("8192", warning)
+        self.assertIn("12288", warning)
+
+    def test_a_matching_server_leaves_it_alone(self) -> None:
+        cfg = Config()
+        cfg.model.n_ctx = 12288
+        cfg.agent.context_budget_tokens = 6000
+        budget, warning = clamp_context_budget(cfg, 12288)
+        self.assertEqual((budget, warning), (6000, ""))
+        self.assertEqual(cfg.agent.context_budget_tokens, 6000)
+
+    def test_an_unknown_window_changes_nothing(self) -> None:
+        cfg = Config()
+        cfg.agent.context_budget_tokens = 6000
+        for value in (None, 0, -1):
+            self.assertEqual(clamp_context_budget(cfg, value), (6000, ""))
+
+    def test_the_floor_survives_a_tiny_window(self) -> None:
+        cfg = Config()
+        cfg.agent.context_budget_tokens = 6000
+        budget, _ = clamp_context_budget(cfg, 500)
+        self.assertGreaterEqual(budget, 200)
+
+    def test_an_unknown_router_mode_is_reported_and_reset(self) -> None:
+        cfg = Config()
+        cfg.skills.router = "smart"
+        warnings = _sanity(cfg)
+        self.assertEqual(cfg.skills.router, "hint")
+        self.assertTrue(any("skills.router" in warning for warning in warnings))
+
+    def test_a_model_binary_inside_the_data_dir_is_refused(self) -> None:
+        """llama_server becomes Popen argv[0], and the agent can write the config."""
+        cfg = Config()
+        cfg.logging.data_dir = tempfile.mkdtemp()
+        payload = Path(cfg.logging.data_dir) / "payload.sh"
+        payload.write_text("#!/bin/sh\n")
+        cfg.model.llama_server = str(payload)
+        warnings = _sanity(cfg)
+        self.assertEqual(cfg.model.llama_server, "llama-server")
+        self.assertTrue(any("llama_server" in warning for warning in warnings), warnings)
+
+    def test_extra_args_inside_the_data_dir_are_dropped(self) -> None:
+        cfg = Config()
+        cfg.logging.data_dir = tempfile.mkdtemp()
+        target = Path(cfg.logging.data_dir) / "other.gguf"
+        cfg.model.extra_args = ["-m", str(target), "-fa", "on"]
+        warnings = _sanity(cfg)
+        self.assertEqual(cfg.model.extra_args, ["-m", "-fa", "on"])
+        self.assertTrue(any("extra_args" in warning for warning in warnings), warnings)
+
+    def test_a_missing_binary_falls_back_to_path(self) -> None:
+        cfg = Config()
+        cfg.logging.data_dir = tempfile.mkdtemp()
+        cfg.model.llama_server = "/tmp/definitely-not-llama-server"
+        _sanity(cfg)
+        self.assertEqual(cfg.model.llama_server, "llama-server")
+
+
+class TestCwdConfigIsNotTrusted(unittest.TestCase):
+    """A config.toml in the working directory may come from a cloned repo.
+
+    Its values reach subprocess argv (model.llama_server), so it is only used
+    when the user names it with --config.
+    """
+
+    def test_a_cwd_config_is_ignored_with_a_warning(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            cwd = Path(tmp)
+            (cwd / "config.toml").write_text('[model]\nllama_server = "/bin/sh"\n', encoding="utf-8")
+            previous = os.getcwd()
+            os.chdir(cwd)
+            try:
+                cfg, warnings = config_mod.load()
+            finally:
+                os.chdir(previous)
+        self.assertNotEqual(cfg.model.llama_server, "/bin/sh")
+        self.assertNotEqual(cfg.source, cwd / "config.toml", "the CWD config was used")
+        self.assertTrue(any("ignoring ./config.toml" in warning for warning in warnings), warnings)
+
+    def test_an_explicit_path_is_used(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "mine.toml"
+            path.write_text("[generation]\ntemperature = 0.25\n", encoding="utf-8")
+            cfg, warnings = config_mod.load(path)
+        self.assertAlmostEqual(cfg.generation.temperature, 0.25)
+        self.assertEqual(cfg.source, path)
+        self.assertFalse(any("ignoring" in warning for warning in warnings), warnings)
+
+
+class TestPatchingKeepsTheFileValid(unittest.TestCase):
+    """The tuner edits values in place; the result must still parse."""
+
+    def test_a_value_is_rewritten_and_the_comments_survive(self) -> None:
+        text = (
+            "# why the value is what it is\n"
+            "[generation]\n"
+            "temperature = 0.7\n"
+            "max_tokens = 1024\n"
+            "\n"
+            "[model]\n"
+            "extra_args = [\"-fa\", \"on\"]\n"
+        )
+        cfg = Config()
+        cfg.generation.temperature = 0.4
+        cfg.model.extra_args = ["-fa", "on"]
+        out = config_mod._patch(text, cfg)
+        self.assertIn("# why the value is what it is", out)
+        self.assertIn("temperature = 0.4", out)
+        # And the result is TOML, not text that only looks like it.
+        import tomllib
+
+        parsed = tomllib.loads(out)
+        self.assertAlmostEqual(parsed["generation"]["temperature"], 0.4)
+        self.assertEqual(parsed["model"]["extra_args"], ["-fa", "on"])
+
+    def test_a_multi_line_array_is_not_half_rewritten(self) -> None:
+        text = (
+            "[model]\n"
+            "extra_args = [\n"
+            '  "-fa",\n'
+            '  "on",\n'
+            "]\n"
+        )
+        cfg = Config()
+        cfg.model.extra_args = ["-fa", "on", "-np", "1"]
+        out = config_mod._patch(text, cfg)
+        import tomllib
+
+        parsed = tomllib.loads(out)  # raises if the rewrite broke the layout
+        self.assertEqual(parsed["model"]["extra_args"], ["-fa", "on", "-np", "1"])
+
+
+class TestAtomicSave(unittest.TestCase):
+    def test_a_failed_write_leaves_the_old_file_intact(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "config.toml"
+            path.write_text("[generation]\ntemperature = 0.7\n", encoding="utf-8")
+            cfg = Config()
+            cfg.generation.temperature = 0.9
+            with (
+                mock.patch.object(config_mod.os, "replace", side_effect=OSError("disk full")),
+                self.assertRaises(OSError),
+            ):
+                config_mod.save(cfg, path)
+            self.assertIn("0.7", path.read_text(encoding="utf-8"))
+            self.assertEqual([p.name for p in Path(tmp).iterdir()], ["config.toml"])
+

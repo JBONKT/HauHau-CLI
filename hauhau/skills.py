@@ -12,6 +12,7 @@ only their output enters the conversation.
 from __future__ import annotations
 
 import difflib
+import math
 import os
 import re
 from dataclasses import dataclass, field
@@ -26,6 +27,10 @@ DESCRIPTION_CHARS = 180
 # like an answer to a small model, which then skips the tool call that would have
 # produced the fact.
 TRIGGER_CHARS = 130
+# What one skill costs in the prompt, all in: name, routing words and cue. At
+# ~80 characters a 27-skill index stays near 600 tokens, which is the budget
+# that measured best on this machine.
+INDEX_LINE_CHARS = 80
 MAX_LISTED = 40
 
 # The sentence a description ends with - "Use when …" - is the routing cue the
@@ -68,6 +73,10 @@ class Skill:
     body: str
     path: Path  # the SKILL.md file; its folder holds any bundled scripts
     allowed_tools: tuple[str, ...] = field(default=())
+    # Words that route a question to this skill without asking the model to
+    # judge 27 descriptions ("dfsf", "mq250", "can-id"). Optional; a skill
+    # without them is only reachable through its description, as before.
+    triggers: tuple[str, ...] = field(default=())
 
     @property
     def folder(self) -> Path:
@@ -90,6 +99,27 @@ class Skill:
             head = _clip_words(line[: width - len(cue) - 2], width - len(cue) - 2)
             return f"{head}… {cue}"
         return _clip_words(line, width - 1) + "…"
+
+    def index_line(self, width: int = INDEX_LINE_CHARS) -> str:
+        """The resident line: routing words first, then the cue, clipped hard.
+
+        A description is written for a human reading `/skills`; the index only
+        has to let the model connect a question to a name. Measured here: 27
+        full descriptions cost ~990 prompt tokens and dropped `/eval` from 14/15
+        to 7/15, because the model answered from the index instead of calling a
+        tool. The triggers are the same words the router uses, so the line and
+        the routing agree.
+        """
+        cue = _trigger_clause(" ".join(self.description.split())) or ""
+        clue = ", ".join(self.triggers[:4])
+        room = width - len(self.name) - 4
+        if clue and cue:
+            head = _clip_words(clue, max(12, room // 2))
+            rest = _clip_words(cue, max(12, room - len(head) - 1))
+            return f"{self.name}: {head} — {rest}".rstrip(" —")
+        text = clue or cue or " ".join(self.description.split())
+        clipped = _clip_words(text, room)
+        return f"{self.name}: {clipped}{'' if len(clipped) >= len(text) else '…'}"
 
 
 def _scalar(value: str) -> str:
@@ -167,6 +197,21 @@ def _tool_list(value: str) -> tuple[str, ...]:
     return tuple(names)
 
 
+def _trigger_list(value: str) -> tuple[str, ...]:
+    """``triggers`` as phrases: split on commas only.
+
+    Splitting on whitespace turned the phrase "hur fungerar du" into three
+    triggers, and "hur" then routed almost every Swedish question to that skill.
+    """
+    text = value.strip().lstrip("[").rstrip("]")
+    items: list[str] = []
+    for part in text.split(","):
+        phrase = " ".join(part.strip().strip("\"'").split())
+        if phrase and phrase not in items:
+            items.append(phrase)
+    return tuple(items)
+
+
 def parse_skill(text: str, path: Path) -> Skill:
     meta, body = _frontmatter(text)
     name = meta.get("name", "").strip()
@@ -184,6 +229,7 @@ def parse_skill(text: str, path: Path) -> Skill:
         body=body,
         path=path,
         allowed_tools=_tool_list(meta.get("allowed-tools", "")),
+        triggers=_trigger_list(meta.get("triggers", "")),
     )
 
 
@@ -192,9 +238,13 @@ def load_skill(skill_dir: Path) -> Skill:
     entry = skill_dir / "SKILL.md"
     if not entry.is_file():
         raise SkillError(f"{skill_dir} has no SKILL.md")
+    if entry.is_symlink():
+        raise SkillError(f"{entry} is a symlink; skills must be real files")
     try:
+        if entry.stat().st_size > 1_000_000:
+            raise SkillError(f"{entry} is over 1 MB; a skill body is clipped when shown, not stored")
         text = entry.read_text(encoding="utf-8")
-    except OSError as exc:
+    except (OSError, UnicodeDecodeError) as exc:
         raise SkillError(f"cannot read {entry}: {exc}") from exc
     return parse_skill(text, entry)
 
@@ -205,10 +255,14 @@ def builtin_dir() -> Path:
 
 
 def skill_dirs(cfg) -> list[Path]:
-    """Where to look, highest priority first: extra dirs, then the user dir,
-    then the bundled skills. The first folder with a given name wins, so a copy
-    in ~/.hauhau/skills overrides a built-in."""
+    """Where to look, highest priority first: extra dirs, the workspace's own
+    ``skills/``, then the user dir, then the bundled skills. The first folder
+    with a given name wins, so a copy in the project overrides the user dir, and
+    either overrides a built-in."""
     dirs = [Path(os.path.expanduser(d)) for d in getattr(cfg.skills, "dirs", [])]
+    # A project can ship its own skills next to its code; keeping them in the
+    # repository rather than in a data dir means they are versioned with it.
+    dirs.append(Path(cfg.workspace) / "skills")
     dirs.append(cfg.data_dir / "skills")
     dirs.append(builtin_dir())
     return dirs
@@ -229,8 +283,8 @@ def discover(dirs: list[Path]) -> tuple[list[Skill], list[str]]:
             warnings.append(f"cannot list {base}: {exc}")
             continue
         for folder in entries:
-            if not folder.is_dir() or folder.name.startswith(("_", ".")):
-                continue
+            if folder.is_symlink() or not folder.is_dir() or folder.name.startswith(("_", ".")):
+                continue  # a cloned repo can carry symlinks; they must not inject skills
             if folder.name in seen:
                 continue
             try:
@@ -281,8 +335,74 @@ def prompt_block(skills: list[Skill]) -> str:
         "any fact about the system, call the tool first. Never answer a lookup from this list."
     ]
     shown = skills[:MAX_LISTED]
-    lines.extend(f"- {s.name}: {s.summary(TRIGGER_CHARS)}" for s in shown)
+    lines.extend(f"- {s.index_line()}" for s in shown)
     hidden = len(skills) - len(shown)
     if hidden:
         lines.append(f"- ({hidden} more installed; /skills lists every one)")
     return "\n".join(lines)
+
+
+# --- routing ---------------------------------------------------------------
+# Which skill a question is about is a lookup, not a judgement. Measured here: a
+# 2B model given 27 one-line descriptions read "Caddy" as the web server and
+# loaded no skill at all, then asked the user which Caddy they meant. A keyword
+# match over explicit ``triggers`` decides the same question in Python, costs no
+# prompt tokens and cannot be talked out of it by a long conversation.
+_WORD = re.compile(r"[a-z0-9åäö_][a-z0-9åäö_.-]*")
+
+
+def _fold(text: str) -> str:
+    return (text or "").casefold()
+
+
+def route(query: str, skills: list[Skill]) -> Skill | None:
+    """The skill this question is about, or None when it is not clear-cut.
+
+    A trigger scores ``1 / ln(2 + how many skills also claim it)``, so a word
+    that belongs to one skill ("dfsf") outranks a word three skills share
+    ("python"). The skill's own name counts double, and the winner must beat
+    the runner-up outright: two plausible skills is a question for the model,
+    not a coin flip by the router.
+    """
+    folded = _fold(query)
+    words = set(_WORD.findall(folded))
+    if not words:
+        return None
+    # How many skills claim each trigger, counted once: recomputing the set for
+    # every other skill inside the loop made route() quadratic (31.6 ms at 300
+    # skills, measured).
+    folded = [{_fold(term) for term in skill.triggers if term} for skill in skills]
+    owners: dict[str, int] = {}
+    for claims in folded:
+        for term in claims:
+            owners[term] = owners.get(term, 0) + 1
+    scores: list[tuple[float, Skill]] = []
+    for skill, claims in zip(skills, folded, strict=True):
+        if not claims:
+            continue
+        shared = max(owners.get(term, 0) for term in claims)
+        score = 0.0
+        for term in claims:
+            hit = term in words if " " not in term else term in folded
+            if hit:
+                score += 1.0 / math.log(2 + max(shared, 1))
+        if _fold(skill.name) in words:
+            score += 2.0
+        if score:
+            scores.append((score, skill))
+    if not scores:
+        return None
+    scores.sort(key=lambda pair: pair[0], reverse=True)
+    best_score, best = scores[0]
+    if len(scores) > 1 and scores[1][0] >= best_score:
+        return None  # a tie is an ambiguous question, not a routed one
+    return best
+
+
+def route_hint(skill: Skill) -> str:
+    """One line that tells the model which skill this question is about."""
+    return (
+        f"This question is about skill `{skill.name}`. Your first call must be the skill tool "
+        f"with name `{skill.name}`; it holds the answer and the file paths. Answering from the "
+        "description above is wrong, and so is asking the user which subject they meant."
+    )

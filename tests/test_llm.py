@@ -95,6 +95,20 @@ class StreamParsing(unittest.TestCase):
         self.assertEqual(result.usage.prompt_tokens, 17)
         self.assertAlmostEqual(result.usage.tok_per_second, 26.7)
 
+    def test_cache_reuse_is_read_from_a_stream(self) -> None:
+        # cache_n was only read on the non-streaming path, so every streamed
+        # turn reported 0% cache reuse - the number that shows whether editing
+        # the head of the prompt cost a full re-prefill.
+        result = self.parse(
+            sse(
+                chunk({"content": "hi"}, "stop"),
+                {"choices": [], "usage": {"prompt_tokens": 1000, "completion_tokens": 4},
+                 "timings": {"cache_n": 900, "prompt_per_second": 120.0}},
+            )
+        )
+        self.assertEqual(result.usage.cached_tokens, 900)
+        self.assertAlmostEqual(result.usage.cache_reuse, 0.9)
+
     def test_malformed_and_unrelated_lines_are_skipped(self) -> None:
         result = self.parse([b": keep-alive\n", b"data: {broken\n", b"not-sse\n", b"data: [DONE]\n"])
         self.assertEqual(result.content, "")
@@ -288,3 +302,67 @@ class TestHostilePayloads(unittest.TestCase):
             b"data: [DONE]\n",
         ]
         self.assertEqual(self.client._parse_stream(chunks, None, None).content, "hi")
+
+
+class TestStreamGuards(unittest.TestCase):
+    """A stream that stops early must not look like a finished answer."""
+
+    def setUp(self) -> None:
+        self.client = LlamaClient("http://127.0.0.1:9")
+
+    def parse(self, lines, timeout: float = 300.0):
+        self.client.timeout = timeout
+        return self.client._parse_stream(lines, None, None)
+
+    def test_a_stream_without_done_raises_until_finish_reason(self) -> None:
+        # The connection closed mid-answer: a partial answer that looks complete
+        # is worse than an error panel.
+        lines = [b'data: {"choices":[{"delta":{"content":"half"}}]}\n']
+        with self.assertRaises(LLMError) as caught:
+            self.parse(lines)
+        self.assertIn("[DONE]", str(caught.exception))
+
+    def test_a_finish_reason_without_done_is_accepted(self) -> None:
+        lines = [b'data: {"choices":[{"delta":{"content":"all"},"finish_reason":"stop"}]}\n']
+        self.assertEqual(self.parse(lines).content, "all")
+
+    def test_a_stalled_stream_is_cut_off(self) -> None:
+        import time
+
+        def slow():
+            yield b'data: {"choices":[{"delta":{"content":"a"}}]}\n'
+            time.sleep(0.6)
+            yield b'data: {"choices":[{"delta":{"content":"b"}}]}\n'
+
+        with self.assertRaises(LLMError):
+            self.parse(slow(), timeout=0.3)
+
+    def test_a_steady_stream_is_not_cut_off(self) -> None:
+        """The deadline is idle time, not a cap on the whole answer.
+
+        1024 tokens at 5 tok/s plus prefill is past 300 s on a CPU box; the old
+        total cap killed a healthy answer and threw the partial text away.
+        """
+        import time
+
+        def steady():
+            for index in range(4):
+                time.sleep(0.15)
+                yield f'data: {{"choices":[{{"delta":{{"content":"{index}"}}}}]}}\n'.encode()
+            yield b"data: [DONE]\n"
+
+        result = self.parse(steady(), timeout=0.5)  # 0.6 s total, 0.15 s per chunk
+        self.assertEqual(result.content, "0123")
+
+
+class TestProxyBypass(unittest.TestCase):
+    def test_the_opener_ignores_a_system_proxy(self) -> None:
+        # The backend is local: a proxy in the environment would break it (and
+        # send prompts somewhere else).
+        import inspect
+
+        from hauhau.llm import LlamaClient
+
+        source = inspect.getsource(LlamaClient)
+        self.assertIn("ProxyHandler({})", source)
+

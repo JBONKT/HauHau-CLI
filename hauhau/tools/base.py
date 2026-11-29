@@ -78,6 +78,7 @@ class Tool:
 class Registry:
     def __init__(self, tools: list[Tool] | None = None) -> None:
         self._tools: dict[str, Tool] = {}
+        self._schemas: list[dict[str, Any]] | None = None
         for tool in tools or []:
             self.add(tool)
 
@@ -85,6 +86,7 @@ class Registry:
         if tool.name in self._tools:
             raise ValueError(f"duplicate tool name: {tool.name}")
         self._tools[tool.name] = tool
+        self._schemas = None
 
     def get(self, name: str) -> Tool | None:
         return self._tools.get(name)
@@ -96,7 +98,14 @@ class Registry:
         return list(self._tools.values())
 
     def schemas(self) -> list[dict[str, Any]]:
-        return [t.schema() for t in self._tools.values()]
+        """Cached: every step sends these, and building them re-clips the text.
+
+        The cache is dropped by add(), which is the only thing that can change
+        the set.
+        """
+        if self._schemas is None:
+            self._schemas = [t.schema() for t in self._tools.values()]
+        return self._schemas
 
     def describe(self) -> str:
         return "\n".join(f"{t.name}: {t.description.splitlines()[0]}" for t in self._tools.values())

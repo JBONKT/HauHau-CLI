@@ -16,6 +16,7 @@ import subprocess
 import time
 from collections.abc import Callable
 
+from ..policy import irreversible_reason
 from ..util import clip_text
 from .args import number, text
 from .base import Tool, ToolResult, fail
@@ -111,6 +112,20 @@ def _refusal(cfg, audit, cmd: str, confirm) -> ToolResult | None:
             "loads another model and can recurse. Read config.toml with read_file, or "
             "ask for the slash command in the conversation instead."
         )
+    # Blast-radius first: --yolo covers ordinary work, not publishing or
+    # destroying. These ask every time, and a session with nobody to ask refuses.
+    reason = irreversible_reason(cmd)
+    if reason and not cfg.tools.shell_confirm:
+        if confirm is None:
+            audit.log("shell.denied", cmd=cmd, why=f"irreversible: {reason}")
+            return fail(
+                f"shell: NOT RUN - this command {reason}, so it needs the user's yes. "
+                "No prompt is available in this mode; ask for it in the conversation."
+            )
+        if not confirm(cmd):
+            audit.log("shell.declined", cmd=cmd, why=reason)
+            return fail("shell: NOT RUN - the user declined this command.")
+        return None
     if not cfg.tools.shell_confirm:
         return None
     if confirm is None:
@@ -285,9 +300,9 @@ def build(
             parameters={
                 "type": "object",
                 "properties": {
-                    "cmd": {"type": "string", "description": "bash command line to execute"},
-                    "cwd": {"type": "string", "description": "working directory (default: workspace)"},
-                    "timeout": {"type": "number", "description": "seconds before the command is killed"},
+                    "cmd": {"type": "string", "description": "command line"},
+                    "cwd": {"type": "string", "description": "cwd, default workspace"},
+                    "timeout": {"type": "number", "description": "timeout seconds"},
                 },
                 "required": ["cmd"],
             },

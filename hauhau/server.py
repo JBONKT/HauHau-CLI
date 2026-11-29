@@ -10,6 +10,7 @@ from __future__ import annotations
 import atexit
 import contextlib
 import os
+import signal
 import subprocess
 import time
 import urllib.parse
@@ -18,14 +19,79 @@ from pathlib import Path
 from .llm import LlamaClient, LLMError
 
 
+def _slot_path(cfg) -> Path | None:
+    """Where llama-server may keep KV caches on disk, or None when disabled.
+
+    The folder lives under the data dir so it is cleaned up with the rest of the
+    agent's state; a cache from a different model is useless and only wastes
+    disk, so it is trimmed to the newest few files.
+    """
+    raw = getattr(cfg.model, "slot_save_path", "")
+    if not raw:
+        return None
+    raw_path = Path(os.path.expanduser(raw))
+    if raw_path.is_symlink():
+        return None
+    path = raw_path.resolve()
+    # The folder is trimmed below, so it must be a dedicated cache directory
+    # inside the agent's own data dir - never a user directory like ~ or a
+    # project folder, and never reached through a symlink. A mispointed or
+    # agent-edited config must not be able to delete arbitrary files.
+    data_root = Path(cfg.data_dir).resolve()
+    try:
+        rel = path.relative_to(data_root)
+    except ValueError:
+        return None
+    # Check the components *below* the data dir on the raw path: resolve() has
+    # already flattened any symlink, so testing the resolved path proved
+    # nothing. Stop at the data dir, because "~" itself may be a link (/var on
+    # macOS is) and refusing that would disable the cache for everybody.
+    probe = Path(os.path.expanduser(str(cfg.data_dir)))
+    for part in rel.parts:
+        probe = probe / part
+        if probe.is_symlink():
+            return None
+    path.mkdir(parents=True, exist_ok=True)
+    # Disk is cheap, but not free: a cache per model per context size adds up,
+    # and a stale cache for a model that is no longer used can never be read.
+    # Keep the newest few and delete the rest - only llama-server's own cache
+    # files, nothing else that happens to live there.
+    keep = int(getattr(cfg.model, "slot_keep", 4))
+    try:
+        entries = sorted(
+            (item for item in path.iterdir() if item.is_file() and item.name.startswith("slot-")),
+            key=lambda item: item.stat().st_mtime,
+            reverse=True,
+        )
+    except OSError:
+        return path
+    for stale in entries[keep:]:
+        with contextlib.suppress(OSError):
+            stale.unlink()
+    return path
+
+
 class ServerManager:
     def __init__(self, cfg, audit=None) -> None:
         self.cfg = cfg
         self.audit = audit
         self._proc: subprocess.Popen | None = None
         self._log = None  # kept so stop() can close the server.log handle
+        self._observed_n_ctx: int | None = None  # what the live server reports
         self._log_path = cfg.data_dir / "logs" / "server.log"
         atexit.register(self.stop)
+        self._install_signal_handlers()
+
+    def _install_signal_handlers(self) -> None:
+        """Stop the server when the CLI is killed, not only when it exits.
+
+        atexit does not run on SIGTERM/SIGHUP, and the child is detached on
+        purpose (start_new_session), so without this it would outlive the CLI and
+        hold the port and the RAM.
+        """
+        for sig in (signal.SIGTERM, signal.SIGHUP):
+            with contextlib.suppress(ValueError, OSError):  # not the main thread
+                signal.signal(sig, self._signal_stop)
 
     # --- helpers -------------------------------------------------------
     def client(self) -> LlamaClient:
@@ -51,13 +117,41 @@ class ServerManager:
             "--host", host,
             "--port", str(port),
         ]
+        if m.cache_type_k and m.cache_type_k != "f16":
+            args += ["-ctk", m.cache_type_k]
+        if m.cache_type_v and m.cache_type_v != "f16":
+            args += ["-ctv", m.cache_type_v]
+        slot_path = _slot_path(self.cfg)
+        if slot_path:
+            args += ["--slot-save-path", str(slot_path)]
         args.extend(m.extra_args)
         return args
 
     # --- lifecycle -----------------------------------------------------
+    def observe(self) -> int | None:
+        """What window the answering server actually has, or None.
+
+        ``status()`` reported ``model.n_ctx`` - the value this build *would*
+        start - so a server left running from before a config change made
+        ``/status`` claim 16 384 while the server refused anything past 12 288.
+        """
+        client = self.client()
+        try:
+            props = client.props()
+        except Exception:  # /props is optional; a silent server is not fatal
+            return self._observed_n_ctx
+        settings = props.get("default_generation_settings") or {}
+        value = settings.get("n_ctx") or props.get("n_ctx")
+        try:
+            self._observed_n_ctx = int(value)
+        except (TypeError, ValueError):
+            return self._observed_n_ctx
+        return self._observed_n_ctx
+
     def ensure(self) -> LlamaClient:
         client = self.client()
         if client.health():
+            self.observe()
             return client
         if not self.cfg.model.manage_server:
             raise LLMError(
@@ -144,6 +238,11 @@ class ServerManager:
             )
         return self.ensure()
 
+    def _signal_stop(self, signum, _frame) -> None:
+        self.stop()
+        signal.signal(signum, signal.SIG_DFL)
+        os.kill(os.getpid(), signum)
+
     def stop(self) -> None:
         if self._proc and self._proc.poll() is None:
             self._proc.terminate()
@@ -169,7 +268,7 @@ class ServerManager:
             "managed": self._proc is not None,
             "running": bool(self._proc and self._proc.poll() is None),
             "gguf": os.path.basename(os.path.expanduser(self.cfg.model.gguf)),
-            "n_ctx": self.cfg.model.n_ctx,
+            "n_ctx": self._observed_n_ctx or self.cfg.model.n_ctx,
             "n_threads": self.cfg.model.n_threads,
             "n_gpu_layers": self.cfg.model.n_gpu_layers,
             "log": str(Path(self._log_path)),

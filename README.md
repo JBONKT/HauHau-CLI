@@ -810,10 +810,10 @@ Windows and limits are set in `[journal]` in `config.toml` (`mail_days`,
 
 A skill is a folder with a `SKILL.md` (open [Agent Skills][agent-skills]
 convention: YAML frontmatter with `name` and `description`, then a markdown
-procedure), and optional support files. HauHau ships two, and scans in order:
-`skills.dirs` from `config.toml`, then `~/.hauhau/skills/`, then the built-ins —
-first name wins, so dropping a folder into `~/.hauhau/skills/` overrides a
-built-in.
+procedure), and optional support files. HauHau scans in order: `skills.dirs` from
+`config.toml`, then `skills/` in the project workspace, then `~/.hauhau/skills/`,
+then the built-ins — first name wins, so a folder in the repository overrides a
+copy in the data dir, and either overrides a built-in.
 
 Only each skill's name and description live in the system prompt (progressive
 disclosure, ~30 tokens per skill; a description is clipped to one 180-character
@@ -833,8 +833,19 @@ at it:
   this — load it with the skill tool before retrying" (one live run went from
   three blind `ui` attempts to loading the skill after the first failure);
 - a mistyped name gets the closest match, and a skill dropped into
-  `~/.hauhau/skills/` while the app is running is found on the next call: the
-  tool re-scans once on a miss, so no restart is needed.
+  `skills/` while the app is running is found on the next call: the tool
+  re-scans once on a miss, so no restart is needed.
+
+The index alone was not enough on a 2B model: asked about "my Caddy" it read the
+web server and loaded no skill at all. So a skill may declare `triggers:` — the
+words that make a question *that* skill's question — and `skills.router` decides
+what happens when one matches: `off` (the model chooses alone), `hint` (the
+prompt names the skill and demands it as the first call) or `load` (the whole
+procedure is injected and the tool round-trip disappears). The match is plain
+Python with a rarity weight, so a word only one skill claims beats a word three
+of them share, and a tie is left to the model rather than guessed. `/eval`
+carries three routing tasks (`needs_skills=True`) that fail unless the first
+call is `skill` with the routed name: 15/15 on this machine.
 
 `/skills` lists what is installed (with each skill's tools and folder),
 `/skills <name>` shows one procedure, `/skills reload` re-scans the folders and
@@ -899,8 +910,27 @@ real gate. `read_file` pages at 2000 lines by default; ask for more with
 
 `/help [command]` `/status` `/show [n]` `/tools` `/mem [query]` `/compact`
 `/prune` `/remember` `/forget` `/learn` `/eval` `/tune` `/evolve` `/prompt`
-`/model` `/perf` `/config` `/audit` `/context` `/clear` `/save` `/quit`
-`/sync [source…]` `/journal [query]` `/brief` `/skills`
+`/model` `/perf` `/config` `/audit [n|stats]` `/context` `/undo [n|--list]`
+`/clear` `/save` `/quit` `/sync [source…]` `/journal [query]` `/brief` `/skills`
+
+Three of them exist because the numbers were invisible:
+
+- `/context` prints the token cost of **every prompt slot** — personality, rules,
+  autonomy, memory, skills, summary, nudge, history and the tool schemas — plus
+  how much of `n_ctx` the whole request takes. The total alone said "full"; the
+  slots say what to shorten. On this machine the tool schemas are the biggest
+  fixed cost (~1 600 tokens for sixteen tools).
+- `/perf` reports **cache reuse**: llama-server's `timings.cache_n` tells how much
+  of the prompt came from the prefix cache, which is how a cache-hostile prompt
+  edit shows up as a number instead of as a slow session.
+- `/audit stats` aggregates `audit.jsonl` into calls, failures and failure rate
+  per tool, plus a count of nudges by kind. It is how "the model keeps writing
+  commands instead of running them" became measurable: 24 `act` nudges, and a
+  `read_file` failure caused by a `file:///…` argument it copied back in.
+
+`/undo` restores a file from the snapshot every write already takes: `/undo`
+puts the newest one back, `/undo --list` shows the ten most recent, and the
+version being replaced is snapshotted first so the undo is itself undoable.
 
 `/sync` pulls mail, iMessage/SMS, call history, calendar and reminders into the
 journal (see below); `/journal` with no argument shows what it holds, with a

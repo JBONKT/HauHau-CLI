@@ -3,9 +3,20 @@ gguf = "/Users/johan/modeller/gguf/Gemma-4-E2B-Uncensored-HauhauCS-Aggressive-Q4
 server_url = "http://127.0.0.1:8080"
 manage_server = true
 llama_server = "llama-server"
-# M1 Air 8 GB: profiler wants 8k ctx / 4 threads / full Metal.
-# 16k + 3.2 GB weights was thrashing (heavy swap) and ~26 tok/s.
-n_ctx = 8192
+# M1 Air 8 GB: profiler wanted 8k ctx / 4 threads / full Metal; 16k + 3.2 GB
+# weights thrashed (heavy swap). 12k is the middle: a long answer of 3000 tokens
+# needs the room, and the fixed cost per call is ~2.6k tokens (system prompt with
+# the skill index ~1.1k + tool schemas ~1.55k), so 6000 budget + 2644 + 3000 =
+# 11 644 fits inside 12 288. Measured budget + fixed + answer must stay below
+# n_ctx or llama-server answers 400 mid-conversation.
+# n_ctx 16384: the KV cache for this model is 70 KB/token at f16 (35 layers x
+# 1 KV head x 512+512), so 12 288 costs 840 MB and 16 384 costs 1 120 MB - the
+# +280 MB is what the extra window buys. The fixed cost per call is ~2.6k
+# (system prompt with the skill index + tool schemas), so 10 000 budget + 2 800 +
+# 3 000 = 15 800 fits inside 16 384. The context budget is clamped to whatever
+# the running server actually reports, so an older server degrades instead of
+# answering 400.
+n_ctx = 16384
 n_threads = 4
 # /tune 2026-11-27 on this M1 Air 8 GB: n_gpu_layers=-8 beat full offload (99)
 # by ~5% gen tok/s (26.3 vs 25.0). Profiler still prefers 99; re-run /tune to revisit.
@@ -14,18 +25,34 @@ n_gpu_layers = -8
 # Skip KV q8 (-ctk): measured ~half gen speed on this box.
 extra_args = ["-lm", "none", "-fa", "on", "-np", "1"]
 startup_timeout = 120.0
+# KV cachen kan ligga på SSD: llama-server sparar slotten och läser tillbaka den,
+# så en ny session slipper prefill (~4-8 s här) i stället för att räkna om allt.
+# Disken får ta det; RAM gör det inte. Tom sträng stänger av.
+slot_save_path = "~/.hauhau/slots"
+# Fönstret per RAM-krona: q8_0 halverar KV-cachen (37 KB/token) och hade gett
+# 24 576 tokens för samma minne som 12 288 kostar i f16. En tidigare mätning på
+# den här maskinen (utan -fa) visade halverad genereringshastighet, så bytet ska
+# A/B-testas med /perf + /eval innan det slås på. f16 är default.
+cache_type_k = "f16"
+cache_type_v = "f16"
 
 [generation]
 temperature = 0.7
 top_p = 0.95
-max_tokens = 768
+# Answers may run long on purpose: 3000 tokens is roughly 2 000 words, enough for
+# a full walkthrough instead of a summary. Costs latency only (and SSD swap when
+# the conversation is long), never RAM beyond the KV cache for n_ctx.
+max_tokens = 3000
 think = false
 
 [agent]
 name = "Hauhau"
 max_steps = 12
 # Must stay <= n_ctx/2 so /tune ctx_floor does not force 10k+ again.
-context_budget_tokens = 4000
+# 10 000 = conversation + summary; with the ~2 800 fixed cost and a 3 000-token
+# answer that is 15 800 of 16 384. Lower this first if the backend ever reports
+# a context overflow; raise n_ctx instead if the answer is what gets cut.
+context_budget_tokens = 10000
 keep_recent_turns = 4
 personality = """
 You are {name}, a CLI agent running locally on the user's machine. You have a
@@ -89,6 +116,10 @@ path = ""
 enabled = true
 dirs = []
 # dirs = ["~/projects/my-skills"]
+# A keyword router picks the skill before the model sees the index: "off" lets
+# the model choose alone, "hint" names the skill in the prompt, "load" injects
+# the whole procedure so the skill tool round-trip disappears.
+router = "hint"
 
 [logging]
 data_dir = "~/.hauhau"

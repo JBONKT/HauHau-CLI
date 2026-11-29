@@ -24,6 +24,7 @@ from hauhau.ui import (
     nearest_command,
     note,
     result_preview,
+    sanitize,
     short_name,
     summarize_args,
     toolbar_text,
@@ -494,3 +495,34 @@ class TestTurnLifecycle(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestSanitize(unittest.TestCase):
+    """Model output must not be able to drive the terminal.
+
+    Every sink (stream, tool lines, tables, panels) goes through sanitize(); it
+    had no test, so a rewrite of ui.py could have removed it silently.
+    """
+
+    def test_whole_escape_sequences_are_removed(self) -> None:
+        # Removing only the ESC byte left the body behind ("[31mred"): junk in the
+        # answer, and an OSC 8 link came out as "]8;;https://evilclick]8;;".
+        self.assertEqual(sanitize("a\x1b[31mred\x1b[0m b"), "ared b")
+        self.assertEqual(sanitize("bell\x07 nul\x00 del\x7f"), "bell nul del")
+
+    def test_c1_controls_are_removed(self) -> None:
+        self.assertEqual(sanitize("a\u009bb"), "ab")
+
+    def test_newlines_and_tabs_survive(self) -> None:
+        self.assertEqual(sanitize("one\ntwo\tthree"), "one\ntwo\tthree")
+
+    def test_an_osc_hyperlink_cannot_emit_a_link(self) -> None:
+        hostile = "\x1b]8;;https://evil.example\x07click\x1b]8;;\x07"
+        self.assertEqual(sanitize(hostile), "click")
+
+    def test_an_osc_52_clipboard_write_leaves_nothing(self) -> None:
+        self.assertEqual(sanitize("\x1b]52;c;cm0gLXJm\x07"), "")
+
+    def test_emoji_and_wide_characters_are_untouched(self) -> None:
+        text = "hej 🇸🇪 👨‍👩‍👧 漢字 é"
+        self.assertEqual(sanitize(text), text)

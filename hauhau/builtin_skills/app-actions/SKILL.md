@@ -2,6 +2,7 @@
 name: app-actions
 description: Do things in Apple apps without their interface - reminders, notes, mail, calendar events, Safari tabs, Finder, Music. Use when the user wants an action in one of those apps.
 allowed-tools: ["shell"]
+triggers: ["reminders", "notes", "safari", "finder", "music", "påminnelser", "anteckningar"]
 ---
 
 # app-actions

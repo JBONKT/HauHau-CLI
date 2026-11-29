@@ -77,7 +77,14 @@ def _linux_info() -> tuple[str, float]:
     return cpu, ram_gb
 
 
-def probe() -> HardwareProfile:
+def probe(*, include_server: bool = False) -> HardwareProfile:
+    """What this machine is, in about a millisecond.
+
+    ``include_server`` is off by default: finding llama-server spawns a process
+    and asking it for its version spawns a second one (62 ms measured). Only
+    ``--profile`` and the first-run auto-tune need that answer, and they pay for
+    it; every ordinary start used to pay it too.
+    """
     system = platform.system()
     arch = platform.machine()
     cores = os.cpu_count() or 1
@@ -104,8 +111,10 @@ def probe() -> HardwareProfile:
     except OSError:
         disk_free_gb = 0.0
 
-    server = _run(["sh", "-c", "command -v llama-server"]) or ""
+    server = ""
     version = ""
+    if include_server:
+        server = _run(["sh", "-c", "command -v llama-server"]) or ""
     if server:
         out = _run([server, "--version"], timeout=20.0)
         for line in out.splitlines():

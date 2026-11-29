@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import tempfile
 import time
 import unittest
@@ -185,3 +186,12 @@ class TestSourceState(JournalTestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+    @unittest.skipIf(hasattr(os, "geteuid") and os.geteuid() == 0, "root ignores file modes")
+    def test_the_database_is_private_from_creation(self) -> None:
+        """mail bodies and messages live here: 0600 and a 0700 folder, always."""
+        self.assertEqual(os.stat(self.journal.path).st_mode & 0o777, 0o600)
+        self.assertEqual(os.stat(self.journal.path.parent).st_mode & 0o777, 0o700)
+        mode = self.journal.conn.execute("PRAGMA journal_mode").fetchone()[0]
+        self.assertEqual(mode.lower(), "wal")
+

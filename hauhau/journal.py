@@ -12,7 +12,9 @@ each source keeps a cursor so a run resumes instead of re-reading history.
 
 from __future__ import annotations
 
+import contextlib
 import json
+import os
 import sqlite3
 import threading
 import time
@@ -80,9 +82,15 @@ def _locked(method):
     @wraps(method)
     def wrapper(self, *args, **kwargs):
         with self._lock:
+            if getattr(self, "_closed", False) and method.__name__ != "close":
+                raise ClosedError(f"{type(self).__name__} is closed")
             return method(self, *args, **kwargs)
 
     return wrapper
+
+
+class ClosedError(RuntimeError):
+    """Raised when the journal is used after close()."""
 
 
 @dataclass
@@ -130,16 +138,54 @@ class Row:
         return f"[{self.when}] {self.kind:<8} {text[:width]}"
 
 
+def _create_private(path: Path) -> None:
+    """Create ``path`` 0600 if it is missing, and keep its directory 0700.
+
+    ``sqlite3.connect`` (and ``Path.open("a")``) created the database and the
+    audit log with the default 0644 and the chmod ran a few lines later, so the
+    first records - mail bodies, command lines - were readable by every user on
+    the machine for the width of that window.
+    """
+    with contextlib.suppress(OSError):
+        os.close(os.open(path, os.O_CREAT | os.O_WRONLY | os.O_CLOEXEC, 0o600))
+    with contextlib.suppress(OSError):
+        os.chmod(path.parent, 0o700)
+
 class Journal:
-    def __init__(self, path: str | Path) -> None:
+    def __init__(self, path: str | Path, audit=None) -> None:
         self.path = Path(path).expanduser()
+        self.audit = audit
         self.path.parent.mkdir(parents=True, exist_ok=True)
+        _create_private(self.path)
         self._lock = threading.RLock()
+        self._closed = False
         self.conn = sqlite3.connect(str(self.path), check_same_thread=False)
         self.conn.row_factory = sqlite3.Row
+        # The databases hold mail bodies, messages and memories: keep them
+        # private to this user, on every open - not only when just created.
+        self._private_files()
         with self._lock:
+            # Same reasoning as the brain store: the ingester writes in batches
+            # while the agent reads, and a rollback journal with synchronous
+            # FULL makes every batch wait for two fsyncs and blocks the reader.
+            for pragma, value in (
+                ("journal_mode", "WAL"),
+                ("synchronous", "NORMAL"),
+                ("busy_timeout", "5000"),
+                ("temp_store", "MEMORY"),
+            ):
+                self.conn.execute(f"PRAGMA {pragma}={value}")
+            # people is searched with LIKE ('%\"who\"%'), which no ordinary index
+            # can serve; the ts index is what makes between()/latest() cheap.
             self.conn.executescript(SCHEMA)
             self.conn.commit()
+        self._private_files()
+
+    def _private_files(self) -> None:
+        """chmod 0600 the db and its WAL/SHM siblings (called after open and after pragmas)."""
+        for suffix in ("", "-wal", "-shm"):
+            with contextlib.suppress(OSError):
+                os.chmod(str(self.path) + suffix, 0o600)
 
     # --- writes --------------------------------------------------------
     @_locked
@@ -147,6 +193,7 @@ class Journal:
         """Insert what is new. Returns how many rows were actually added."""
         now = time.time()
         added = 0
+        _audit = self.audit
         for entry in entries:
             try:
                 cursor = self.conn.execute(
@@ -166,11 +213,22 @@ class Journal:
                     ),
                 )
             except sqlite3.Error as exc:
+                self.conn.rollback()  # never leave a half-committed batch behind
                 raise RuntimeError(f"journal insert failed: {exc}") from exc
+            except BaseException:
+                # float(ts), ",".join(people) and json.dumps(meta) raise plain
+                # TypeError/ValueError; without this the already-executed rows
+                # stayed in the open transaction and the *next* set_state()
+                # committed them - a half-written batch that the next sync saw
+                # as ingested.
+                self.conn.rollback()
+                raise
             # INSERT OR IGNORE reports 0 for a row that already existed, which is
             # what makes a repeated sync cost nothing instead of duplicating.
             added += max(0, cursor.rowcount)
         self.conn.commit()
+        if _audit and added:
+            _audit.log("journal.add", added=added, total=len(entries))
         return added
 
     @_locked
@@ -321,6 +379,17 @@ class Journal:
 
     @_locked
     def close(self) -> None:
+        """Checkpoint the write-ahead log so no oversized -wal is left behind."""
+        if self._closed:
+            return
+        self._closed = True
+        try:
+            with self._lock:
+                self.conn.execute("PRAGMA optimize")
+                self.conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+                self.conn.commit()
+        except (sqlite3.OperationalError, sqlite3.ProgrammingError):
+            pass
         self.conn.close()
 
     # --- plumbing ------------------------------------------------------

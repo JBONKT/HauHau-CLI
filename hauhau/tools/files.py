@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import time
+import urllib.parse
 from pathlib import Path
 
 from ..util import clip_text
@@ -28,7 +30,14 @@ def _resolve(path: str, workspace: str | os.PathLike | None = None) -> Path:
     run there, so ``read_file("notes.txt")`` used to read a different file than
     the one ``cat notes.txt`` showed.
     """
-    candidate = Path(os.path.expanduser(path))
+    # A model that has just been shown "file:///Users/..." copies it back in.
+    # The scheme is not part of the path the filesystem wants.
+    raw = path.strip()
+    if raw.startswith("file://"):
+        raw = urllib.parse.unquote(raw[len("file://") :])
+        if not raw.startswith("/") and re.match(r"^[A-Za-z]:", raw):
+            raw = "/" + raw.replace("\\", "/")
+    candidate = Path(os.path.expanduser(raw))
     if not candidate.is_absolute() and workspace:
         candidate = Path(workspace).expanduser() / candidate
     return candidate
@@ -95,15 +104,59 @@ def _read_window(path: Path, offset: int, limit: int) -> tuple[list[str], bool]:
     return window, has_more
 
 
-def build(cfg, audit) -> list[Tool]:
+def build(cfg, audit, confirm=None) -> list[Tool]:
     max_chars = cfg.tools.max_output_chars
+
+    def outside_workspace(path: Path, action: str) -> ToolResult | None:
+        """Refuse a write outside the workspace unless the user says yes.
+
+        Inside the workspace every write is snapshotted, so /undo covers it. A
+        path outside is not covered by anything, and "the model decided to edit
+        ~/.zshrc" is not a decision a small model should make alone.
+        """
+        workspace = Path(cfg.workspace).resolve()
+        try:
+            resolved = path.resolve()
+        except OSError:
+            return None
+        # The agent's own control plane: the config file it was started with and
+        # its state directory. Both can live inside the workspace (the default
+        # workspace is ~, and --config usually points into the repo), so "inside
+        # the workspace" is not enough here: rewriting them needs a human.
+        owned = [Path(cfg.data_dir).expanduser().resolve()]
+        if cfg.source:
+            owned.append(Path(cfg.source).expanduser().resolve())
+        if resolved in owned or any(root in resolved.parents for root in owned):
+            if confirm is None:
+                audit.log("files.denied", path=str(resolved), why="own state or config")
+                return fail(
+                    f"{action}: NOT DONE - {resolved} is this agent's own config or state, "
+                    "which it may not rewrite. Ask the user to edit it."
+                )
+            if not confirm(f"{action} {resolved} (the agent's own config or state)"):
+                audit.log("files.declined", path=str(resolved))
+                return fail(f"{action}: NOT DONE - the user declined writing {resolved}.")
+            return None
+        if resolved == workspace or workspace in resolved.parents:
+            return None
+        reason = f"{action} writes outside the workspace ({resolved})"
+        if confirm is None:
+            audit.log("files.denied", path=str(resolved), why="outside workspace")
+            return fail(
+                f"{action}: NOT DONE - {reason} and this session has no prompt to ask. "
+                "Work inside the workspace, or ask the user in the conversation."
+            )
+        if not confirm(f"{action} {resolved}"):
+            audit.log("files.declined", path=str(resolved))
+            return fail(f"{action}: NOT DONE - the user declined writing {resolved}.")
+        return None
 
     def read_file(args: dict) -> ToolResult:
         path = _resolve(text(args, "path", required=True), cfg.workspace)
         if not path.is_file():
             return fail(f"read_file: not a file: {path}")
         offset = integer(args, "offset", 0, minimum=0)
-        limit = integer(args, "limit", 0, minimum=0)
+        limit = integer(args, "limit", 0, minimum=0, maximum=20_000)  # a whole 300 MB log must not enter RAM
         if limit <= 0:
             # "no limit", -1 and 0 all mean "a page", never "the whole file".
             limit = DEFAULT_READ_LINES
@@ -121,12 +174,18 @@ def build(cfg, audit) -> list[Tool]:
             # indistinguishable from a failed read.
             body = "(one empty line)"
         if has_more:
-            body += "\n...[more lines follow; use offset/limit]..."
+            # The exact next offset, not just "use offset": the model that reads
+            # this has to guess once otherwise, and a guessed offset is a wasted
+            # step plus the whole prompt again.
+            body += f"\n...[more lines follow; continue with offset={offset + len(window)}]..."
         audit.log("read_file", path=str(path), lines=len(window))
         return ok(clip_text(body, max_chars))
 
     def write_file(args: dict) -> ToolResult:
         path = _resolve(text(args, "path", required=True), cfg.workspace)
+        refusal = outside_workspace(path, "write_file")
+        if refusal is not None:
+            return refusal
         content = text(args, "content", required=True)
         existed = path.is_file()
         _snapshot(cfg, audit, path)
@@ -143,6 +202,9 @@ def build(cfg, audit) -> list[Tool]:
 
     def edit_file(args: dict) -> ToolResult:
         path = _resolve(text(args, "path", required=True), cfg.workspace)
+        refusal = outside_workspace(path, "edit_file")
+        if refusal is not None:
+            return refusal
         old = text(args, "old" if "old" in args else "old_string", required=True)
         new = text(args, "new" if "new" in args else "new_string", required=True)
         if not old:
@@ -195,21 +257,28 @@ def build(cfg, audit) -> list[Tool]:
         if not path.is_dir():
             return fail(f"list_dir: not a directory: {path}")
         show_all = flag(args, "all")
+        entries = []
         try:
-            listing = sorted(path.iterdir(), key=lambda p: (p.is_file(), p.name))
+            # One scandir pass: iterdir() plus is_file()/stat()/is_dir() cost three
+            # syscalls per entry (3001 for 1000 files), and scandir already knows
+            # the type and needs no separate stat for the size.
+            with os.scandir(path) as scan:
+                rows = []
+                for entry in scan:
+                    if entry.name.startswith(".") and not show_all:
+                        continue
+                    try:
+                        is_dir = entry.is_dir()
+                        size = 0 if is_dir else entry.stat().st_size
+                    except OSError:
+                        is_dir, size = False, 0
+                    rows.append((is_dir, entry.name, size))
         except OSError as exc:
-            # iterdir() itself raises on an unreadable directory; guarding only
+            # scandir() itself raises on an unreadable directory; guarding only
             # entry.stat() was not enough.
             return fail(f"list_dir: {exc}")
-        entries = []
-        for entry in listing:
-            if entry.name.startswith(".") and not show_all:
-                continue
-            try:
-                size = entry.stat().st_size
-            except OSError:
-                size = 0
-            entries.append(f"{entry.name}/" if entry.is_dir() else f"{entry.name}  {size}b")
+        for is_dir, name, size in sorted(rows, key=lambda row: (row[0], row[1])):
+            entries.append(f"{name}/" if is_dir else f"{name}  {size}b")
         audit.log("list_dir", path=str(path), count=len(entries))
         return ok(clip_text("\n".join(entries[:400]) or "(empty)", max_chars))
 

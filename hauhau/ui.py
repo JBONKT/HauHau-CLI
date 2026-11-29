@@ -62,7 +62,8 @@ COMMAND_GROUPS: list[tuple[str, list[tuple[str, str]]]] = [
             ("/status", "one screen: model, memory, prompt, session"),
             ("/version", "print the hauhau package version"),
             ("/config", "effective configuration and where it came from"),
-            ("/context", "token usage of this conversation"),
+            ("/context", "token usage per prompt slot, and how full the window is"),
+            ("/undo", "put a snapshotted file back (/undo --list shows them)"),
             ("/clear", "forget the conversation, keep memory"),
             ("/save", "persist the session now"),
             ("/audit", "tail the audit log"),
@@ -167,6 +168,32 @@ def make_console() -> Console:
     return Console(highlight=False, emoji=False, soft_wrap=False)
 
 
+# Whole sequences, not just the ESC byte. Removing only ESC left the body behind
+# ("\x1b[31mred" rendered as "[31mred"), and an OSC 8 link came out as
+# "]8;;https://evilclick]8;;" - harmless to the terminal, but junk in the answer.
+_ANSI = re.compile(
+    r"\x1b\[[0-9;?]*[ -/]*[@-~]"      # CSI: colours, cursor moves
+    r"|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)?"  # OSC: links, titles, clipboard
+    r"|\x1b[()#][0-9A-Za-z]"           # charset designation
+    r"|\x1b[@-_]"                     # any other two-byte escape
+)
+# C0 minus \n and \t, DEL, and the C1 block (\x80-\x9f), which some terminals
+# read as control characters even without an ESC in front.
+_CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]")
+
+
+def sanitize(text: str) -> str:
+    """Strip terminal control sequences from untrusted text.
+
+    Model output, tool results and journal rows can contain escape sequences
+    (OSC 8 phishing links, OSC 52 clipboard writes, title spoofing). Whole
+    sequences go first, then the remaining C0/C1 control characters; \\n and
+    \\t are kept. prompt_toolkit's own UI already sanitizes; this protects the
+    Rich/Textual paths.
+    """
+    return _CONTROL.sub("", _ANSI.sub("", text))
+
+
 def short_name(name: str, width: int = 34) -> str:
     """Middle-ellipsize a long file name, cutting at a hyphen, not mid-word."""
     if len(name) <= width:
@@ -243,6 +270,7 @@ class StreamRenderer:
         return Markdown(text, style="none" if not self.style else self.style)
 
     def feed(self, chunk: str) -> None:
+        chunk = sanitize(chunk)
         self.buffer += chunk
         if not self.console.is_terminal:
             # Piped output: keep it greppable, no escape sequences.
@@ -397,7 +425,7 @@ class RichUI(UI):
             self.console.print(Text("· thinking", style=MUTED))
             self._reasoning_header = True
             self._thinking = True
-        self.console.print(Text(text, style="italic " + MUTED), end="", soft_wrap=True)
+        self.console.print(Text(sanitize(text), style="italic " + MUTED), end="", soft_wrap=True)
 
     def _close_reasoning(self) -> None:
         if self._thinking:
@@ -411,11 +439,11 @@ class RichUI(UI):
     # --- tool + status -------------------------------------------------
     def status(self, text: str) -> None:
         self.newline()
-        self.console.print(Text(f"· {text}", style=MUTED))
+        self.console.print(Text(f"· {sanitize(text)}", style=MUTED))
 
     def tool_call(self, name: str, args: str) -> None:
         self.newline()
-        detail = summarize_args(name, args)
+        detail = sanitize(summarize_args(name, args))
         line = Text("  ")
         line.append("⚙ ", style=ACCENT)
         line.append(name, style=f"bold {ACCENT}")
@@ -426,6 +454,7 @@ class RichUI(UI):
     def tool_result(self, name: str, result: ToolResult) -> None:
         self.recent.append((name, result))
         preview, more = result_preview(result)
+        preview = sanitize(preview)
         line = Text("    ")
         line.append("✓ " if result.ok else "✗ ", style=OK if result.ok else ERR)
         line.append(preview, style="" if result.ok else ERR)
@@ -481,7 +510,7 @@ def kv_table(console: Console, title: str, rows: list[tuple[str, str]]) -> None:
     table = Table(
         box=ROUNDED,
         border_style=MUTED,
-        title=Text(title, style=f"bold {ACCENT}"),
+        title=Text(sanitize(title), style=f"bold {ACCENT}"),
         title_justify="left",
         show_header=False,
         padding=(0, 1),
@@ -502,7 +531,7 @@ def data_table(
     table = Table(
         box=ROUNDED,
         border_style=MUTED,
-        title=Text(title, style=f"bold {ACCENT}"),
+        title=Text(sanitize(title), style=f"bold {ACCENT}"),
         title_justify="left",
         expand=False,
         header_style=MUTED,
@@ -510,7 +539,7 @@ def data_table(
     for index, column in enumerate(columns):
         table.add_column(column, no_wrap=index < no_wrap, overflow="fold")
     for row in rows:
-        table.add_row(*[Text(str(cell)) for cell in row])
+        table.add_row(*[Text(sanitize(str(cell))) for cell in row])
     console.print(table)
 
 
@@ -575,7 +604,7 @@ def help_panel(console: Console, command: str = "") -> None:
 def error_panel(console: Console, text: str) -> None:
     console.print(
         Panel(
-            Text(text, style=ERR),
+            Text(sanitize(text), style=ERR),
             title=Text("error", style=f"bold {ERR}"),
             title_align="left",
             border_style=ERR,
@@ -586,7 +615,7 @@ def error_panel(console: Console, text: str) -> None:
 
 
 def note(console: Console, text: str, style: str = MUTED) -> None:
-    console.print(Text(text, style=style))
+    console.print(Text(sanitize(text), style=style))
 
 
 # --- prompt chrome -----------------------------------------------------

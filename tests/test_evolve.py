@@ -150,7 +150,9 @@ class TestValidate(unittest.TestCase):
     def test_stray_brace_is_rejected(self) -> None:
         # The agent formats the personality with name=..., so this would crash
         # every turn after adoption.
-        self.assertIn("{name} template", validate("z" * 250 + " {oops}"))
+        self.assertIsNotNone(validate("z" * 250 + " {oops}"))
+        self.assertIsNotNone(validate("z" * 250 + " {name:999999999999}"), "width spec must not be executable")
+        self.assertIsNone(validate("z" * 250 + " {name}"))
 
     def test_floor_is_proportional_to_the_current_prompt(self) -> None:
         # A 199-char rewrite of a 161-char prompt was rejected by a fixed floor.

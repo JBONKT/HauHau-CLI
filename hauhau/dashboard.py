@@ -51,7 +51,7 @@ except ImportError as exc:  # pragma: no cover - exercised by the CLI message
 from . import suggest
 from .agent import Usage
 from .tools import ToolResult
-from .ui import ACCENT, ERR, MUTED_HEX, OK, result_preview, summarize_args
+from .ui import ACCENT, ERR, MUTED_HEX, OK, result_preview, sanitize, summarize_args
 
 # Textual CSS. Colours come from ui.py so all three interfaces look related.
 CSS = f"""
@@ -295,7 +295,7 @@ class DashboardUI:
 
         def draw() -> None:
             self._close_stream()
-            self._mount(Static(Text(line, style=ACCENT), classes="tool"))
+            self._mount(Static(Text(sanitize(line), style=ACCENT), classes="tool"))
 
         self._call(draw)
 
@@ -314,14 +314,14 @@ class DashboardUI:
         def draw() -> None:
             self._close_stream()
             self.recent.append((name, result))
-            self._mount(Static(Text(f"{head} {preview}", style=OK if result.ok else ERR), classes=css))
+            self._mount(Static(Text(sanitize(f"{head} {preview}"), style=OK if result.ok else ERR), classes=css))
 
         self._call(draw)
 
     def status(self, text: str) -> None:
         def draw() -> None:
             self._close_stream()
-            self._mount(Static(Text(f"· {text}", style=MUTED_HEX), classes="note"))
+            self._mount(Static(Text(f"· {sanitize(text)}", style=MUTED_HEX), classes="note"))
 
         self._call(draw)
 
@@ -330,7 +330,7 @@ class DashboardUI:
             self._close_stream()
             mark = "✗" if error else "·"
             style = ERR if error else MUTED_HEX
-            self._mount(Static(Text(f"{mark} {text}", style=style), classes="failed" if error else "note"))
+            self._mount(Static(Text(sanitize(f"{mark} {text}"), style=style), classes="failed" if error else "note"))
 
         self._call(draw)
 
@@ -343,7 +343,7 @@ class DashboardUI:
     def echo(self, text: str) -> None:
         def draw() -> None:
             self._close_stream()
-            self._mount(Static(Text(text), classes="user"))
+            self._mount(Static(Text(sanitize(text)), classes="user"))
 
         self._call(draw)
 
@@ -351,7 +351,7 @@ class DashboardUI:
         """Rich panels, tables and help boxes, already rendered."""
         if not text.strip():
             return
-        rendered = Text.from_ansi(text)
+        rendered = Text.from_ansi(sanitize(text))
 
         def draw() -> None:
             self._mount(Static(rendered, markup=False, classes="out"))
@@ -373,7 +373,7 @@ class DashboardUI:
                 # thinking widget read like the last tenth of a second.
                 self._reasoning_text += "".join(self._reasoning)
                 self._reasoning.clear()
-                self._reasoning_widget.update(Text(f"· thinking {self._reasoning_text}", style=MUTED_HEX))
+                self._reasoning_widget.update(Text(f"· thinking {sanitize(self._reasoning_text)}", style=MUTED_HEX))
         if not self._answer:
             return
         chat = self._chat()
@@ -391,7 +391,7 @@ class DashboardUI:
             # Mounted with its first content already in place: a Markdown widget
             # created empty and updated before it is attached keeps the empty
             # source, so the answer would render blank.
-            self._stream_widget = self._mount(Markdown(text), scroll=False)
+            self._stream_widget = self._mount(Markdown(sanitize(text)), scroll=False)
         else:
             self._stream_widget.update(text)
         self._scroll_to_bottom()

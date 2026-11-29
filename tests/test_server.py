@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+import signal
 import subprocess
 import tempfile
 import unittest
@@ -10,7 +11,7 @@ from unittest import mock
 
 from hauhau.config import Config
 from hauhau.llm import LLMError
-from hauhau.server import ServerManager
+from hauhau.server import ServerManager, _slot_path
 
 
 def make_cfg(root: Path) -> Config:
@@ -239,5 +240,155 @@ class TestRestart(ServerTestCase):
 
 
 
+class TestSlotCache(unittest.TestCase):
+    """KV caches on disk: free window at restart, bounded disk use."""
+
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self._tmp.name)
+        self.cfg = Config()
+        self.cfg.logging.data_dir = str(self.root / "data")
+        # The slot cache must live inside the data dir: _slot_path trims the
+        # folder, so anything outside it is refused.
+        self.cfg.model.slot_save_path = str(self.root / "data" / "slots")
+
+    def tearDown(self) -> None:
+        self._tmp.cleanup()
+
+    def test_disabled_means_no_folder(self) -> None:
+        self.cfg.model.slot_save_path = ""
+        self.assertIsNone(_slot_path(self.cfg))
+
+    def test_path_outside_data_dir_is_refused(self) -> None:
+        self.cfg.model.slot_save_path = str(self.root / "elsewhere")
+        self.assertIsNone(_slot_path(self.cfg))
+        self.assertFalse((self.root / "elsewhere").exists(), "a refused path must not even be created")
+
+    def test_non_slot_files_are_never_deleted(self) -> None:
+        path = _slot_path(self.cfg)
+        victim = path / "important.txt"
+        victim.write_text("do not delete")
+        for index in range(6):
+            item = path / f"slot-{index}.bin"
+            item.write_bytes(b"x")
+            os.utime(item, (1_600_000_000 + index, 1_600_000_000 + index))
+        self.cfg.model.slot_keep = 3
+        _slot_path(self.cfg)
+        self.assertTrue(victim.exists())
+        self.assertEqual(sorted(i.name for i in path.iterdir() if i.name.startswith("slot-")),
+                         ["slot-3.bin", "slot-4.bin", "slot-5.bin"])
+
+    def test_a_symlinked_folder_is_refused(self) -> None:
+        """The component check used to run after resolve(), where it was dead.
+
+        resolve() flattens a symlink, so nothing it walked could still report
+        is_symlink(); the refusal never fired. Walked on the raw path now.
+        """
+        data = Path(self.cfg.logging.data_dir)
+        data.mkdir(parents=True, exist_ok=True)
+        outside = self.root / "outside"
+        outside.mkdir()
+        (data / "slots").symlink_to(outside)
+        self.assertIsNone(_slot_path(self.cfg))
+
+    def test_the_folder_is_created(self) -> None:
+        path = _slot_path(self.cfg)
+        self.assertTrue(path.is_dir())
+
+    def test_only_the_newest_caches_are_kept(self) -> None:
+        path = _slot_path(self.cfg)
+        for index in range(6):
+            item = path / f"slot-{index}.bin"
+            item.write_bytes(b"x")
+            os.utime(item, (1_600_000_000 + index, 1_600_000_000 + index))
+        self.cfg.model.slot_keep = 3
+        _slot_path(self.cfg)
+        remaining = sorted(item.name for item in path.iterdir())
+        self.assertEqual(remaining, ["slot-3.bin", "slot-4.bin", "slot-5.bin"])
+
+    def test_the_spawn_args_carry_the_new_flags(self) -> None:
+        self.cfg.model.n_ctx = 16384
+        self.cfg.model.cache_type_k = "q8_0"
+        self.cfg.model.cache_type_v = "q8_0"
+        args = ServerManager(self.cfg, None)._spawn_args()
+        self.assertIn("-ctk", args)
+        self.assertIn("q8_0", args)
+        self.assertIn("--slot-save-path", args)
+        self.assertIn("16384", args)
+
+    def test_f16_kv_is_not_passed(self) -> None:
+        args = ServerManager(self.cfg, None)._spawn_args()
+        self.assertNotIn("-ctk", args)
+
+
+class TestObservedWindow(unittest.TestCase):
+    """status() must report the window the live server has, not the wish."""
+
+    def test_status_reports_the_server_window(self) -> None:
+        cfg = Config()
+        cfg.model.n_ctx = 16384
+        manager = ServerManager(cfg, None)
+        fake = mock.Mock()
+        fake.props.return_value = {"default_generation_settings": {"n_ctx": 12288}}
+        with mock.patch.object(manager, "client", return_value=fake):
+            self.assertEqual(manager.observe(), 12288)
+        self.assertEqual(manager.status()["n_ctx"], 12288)
+
+    def test_a_silent_server_leaves_the_config_value(self) -> None:
+        cfg = Config()
+        cfg.model.n_ctx = 16384
+        manager = ServerManager(cfg, None)
+        fake = mock.Mock()
+        fake.props.side_effect = LLMError("nope")
+        with mock.patch.object(manager, "client", return_value=fake):
+            self.assertIsNone(manager.observe())
+        self.assertEqual(manager.status()["n_ctx"], 16384)
+
+    def test_nonsense_props_are_ignored(self) -> None:
+        cfg = Config()
+        manager = ServerManager(cfg, None)
+        fake = mock.Mock()
+        fake.props.return_value = {"n_ctx": "not a number"}
+        with mock.patch.object(manager, "client", return_value=fake):
+            self.assertIsNone(manager.observe())
+
+
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestSignalHandlers(unittest.TestCase):
+    """A killed CLI must not leave llama-server holding the port and the RAM."""
+
+    def setUp(self) -> None:
+        self.cfg = Config()
+        self.cfg.logging.data_dir = tempfile.mkdtemp()
+        self.manager = ServerManager(self.cfg, None)
+        self.saved = {
+            signal.SIGTERM: signal.getsignal(signal.SIGTERM),
+            signal.SIGHUP: signal.getsignal(signal.SIGHUP),
+        }
+
+    def tearDown(self) -> None:
+        for sig, handler in self.saved.items():
+            signal.signal(sig, handler)
+
+    def test_sigterm_and_sighup_are_installed(self) -> None:
+        self.manager._install_signal_handlers()
+        for sig in (signal.SIGTERM, signal.SIGHUP):
+            handler = signal.getsignal(sig)
+            # A bound method is recreated on each attribute lookup, so compare
+            # what it is bound to rather than the object.
+            self.assertEqual(getattr(handler, "__self__", None), self.manager, sig)
+            self.assertEqual(getattr(handler, "__func__", None), ServerManager._signal_stop, sig)
+
+    def test_the_handler_stops_the_server_then_re_raises(self) -> None:
+        stopped: list[bool] = []
+        with (
+            mock.patch.object(self.manager, "stop", side_effect=lambda: stopped.append(True)),
+            mock.patch("os.kill"),
+            mock.patch("signal.signal"),
+        ):
+            self.manager._signal_stop(signal.SIGTERM, None)
+        self.assertEqual(stopped, [True])
+

@@ -5,6 +5,7 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from hauhau.audit import Audit
 from hauhau.brain import Brain
@@ -391,6 +392,22 @@ class TestFiles(ToolTestCase):
         self.assertIn("past the end", result.content)
         self.assertNotIn("empty file", result.content)
 
+    def test_a_file_url_is_read_as_a_path(self) -> None:
+        """The model shows itself file:///… and copies it back in."""
+        path = self.root / "notes.txt"
+        path.write_text("hello\n", encoding="utf-8")
+        result = self.run_tool("read_file", path=f"file://{path}")
+        self.assertTrue(result.ok, result.content)
+        self.assertIn("hello", result.content)
+
+    def test_a_file_url_with_escaped_spaces_resolves(self) -> None:
+        folder = self.root / "with space"
+        folder.mkdir()
+        path = folder / "notes.txt"
+        path.write_text("hello\n", encoding="utf-8")
+        result = self.run_tool("read_file", path=f"file://{str(path).replace(' ', '%20')}")
+        self.assertTrue(result.ok, result.content)
+
     def test_read_is_bounded_by_limit(self) -> None:
         path = self.root / "many.txt"
         self.run_tool("write_file", path=str(path), content="\n".join(f"line{i}" for i in range(5000)))
@@ -399,6 +416,9 @@ class TestFiles(ToolTestCase):
         self.assertIn("line1", result.content)
         self.assertNotIn("line2", result.content)
         self.assertIn("more lines follow", result.content)
+        # The exact next offset, so the model does not guess and pay a whole
+        # turn for it.
+        self.assertIn("offset=2", result.content)
 
     def test_over_long_line_is_truncated_not_loaded(self) -> None:
         path = self.root / "long.txt"
@@ -673,3 +693,204 @@ class TestIntegerArguments(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestBlastRadius(ToolTestCase):
+    """Publishing and destroying ask, whatever the session mode."""
+
+    def test_push_needs_a_yes_even_when_auto_run(self) -> None:
+        result = self.run_tool("shell", cmd="git push origin main")
+        self.assertFalse(result.ok)
+        self.assertIn("NOT RUN", result.content)
+        self.assertIn("publishes", result.content)
+
+    def test_an_irreversible_command_runs_when_the_user_agrees(self) -> None:
+        # The command has to be one the gate actually stops: the old version ran
+        # "echo pretends-to-push", which is not irreversible, so it passed
+        # without ever consulting the confirmation.
+        asked: list[str] = []
+
+        def agree(cmd: str) -> bool:
+            asked.append(cmd)
+            return True
+
+        (self.root / "build" / "junk").mkdir(parents=True, exist_ok=True)
+        registry = build_registry(self.cfg, self.audit, brain=None, confirm=agree)
+        result = registry.get("shell").run({"cmd": f"rm -rf {self.root / 'build'}"})
+        self.assertTrue(result.ok, result.content)
+        self.assertEqual(len(asked), 1, "the user was never asked")
+        self.assertFalse((self.root / "build").exists(), "the confirmed command did not run")
+
+    def test_a_declining_user_stops_an_irreversible_command(self) -> None:
+        registry = build_registry(self.cfg, self.audit, brain=None, confirm=lambda _cmd: False)
+        result = registry.get("shell").run({"cmd": "git push origin main"})
+        self.assertFalse(result.ok)
+        self.assertIn("declined", result.content)
+
+    def test_a_quoted_mention_is_not_an_irreversible_command(self) -> None:
+        result = self.run_tool("shell", cmd='echo "git push is what I would run"')
+        self.assertTrue(result.ok, result.content)
+
+    def test_writing_outside_the_workspace_is_refused_without_a_prompt(self) -> None:
+        outside = self.root.parent / "outside-workspace.txt"
+        result = self.run_tool("write_file", path=str(outside), content="x")
+        self.assertFalse(result.ok)
+        self.assertIn("outside the workspace", result.content)
+
+    def test_writing_inside_the_workspace_is_fine(self) -> None:
+        result = self.run_tool("write_file", path=str(self.root / "inside.txt"), content="x")
+        self.assertTrue(result.ok, result.content)
+
+
+class TestWebFetch(ToolTestCase):
+    """Reading a page is a capability; being tricked by one is a vulnerability."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        import http.server
+        import threading
+
+        self.cfg.tools.allow_loopback = True
+        body = (
+            b"<html><head><style>x{}</style><script>evil()</script></head>"
+            b"<body><h1>Caddy</h1><p>250 Nm &amp; 5 v\xc3\xa4xlar</p></body></html>"
+        )
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html; charset=utf-8")
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *_args):
+                return
+
+        self.server = http.server.HTTPServer(("127.0.0.1", 0), Handler)
+        self.port = self.server.server_address[1]
+        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+        self.thread.start()
+
+    def tearDown(self) -> None:
+        self.server.shutdown()
+        self.thread.join(timeout=5)
+        self.server.server_close()
+        super().tearDown()
+
+    def test_a_page_comes_back_as_text_and_marked_untrusted(self) -> None:
+        result = self.run_tool("web_fetch", url=f"http://127.0.0.1:{self.port}/")
+        self.assertTrue(result.ok, result.content)
+        self.assertIn("untrusted data", result.content)
+        self.assertIn("Caddy", result.content)
+        self.assertIn("250 Nm & 5 v", result.content)
+        self.assertNotIn("evil()", result.content)
+
+    def test_a_private_address_is_refused_by_default(self) -> None:
+        self.cfg.tools.allow_loopback = False
+        result = self.run_tool("web_fetch", url=f"http://127.0.0.1:{self.port}/")
+        self.assertFalse(result.ok)
+        self.assertIn("private", result.content)
+
+    def test_a_non_http_scheme_is_refused(self) -> None:
+        for url in ("file:///etc/passwd", "ftp://example.com/x"):
+            result = self.run_tool("web_fetch", url=url)
+            self.assertFalse(result.ok, url)
+            self.assertIn("http", result.content)
+
+
+class TestUiToolFailsClosed(unittest.TestCase):
+    """Clicking or typing in a live app cannot be undone by a snapshot.
+
+    The confirmation was wired as ``action in ("press","set") and confirm is not
+    None``: in the shipped configuration (``shell_confirm = false``) ``confirm``
+    is None, so the guard never ran and osascript pressed the button anyway.
+    """
+
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self._tmp.name)
+        self.cfg = Config()
+        self.cfg.logging.data_dir = str(self.root / "data")
+        self.cfg.tools.workspace = str(self.root)
+        self.audit = Audit(self.cfg.audit_path, "test-ui")
+
+    def tearDown(self) -> None:
+        self.audit.close()
+        self._tmp.cleanup()
+
+    def press(self, confirm, action: str = "press"):
+        registry = build_registry(self.cfg, self.audit, brain=None, confirm=confirm)
+        return registry.get("ui").run({"action": action, "app": "Mail", "index": 3, "value": "x"})
+
+    def test_no_prompt_means_refused_and_never_runs_osascript(self) -> None:
+        with mock.patch("hauhau.tools.ui._run_osascript", return_value=(0, '{"pressed": "Send"}')) as runner:
+            for action in ("press", "set"):
+                result = self.press(None, action)
+                self.assertFalse(result.ok, action)
+                self.assertIn("NOT DONE", result.content)
+            self.assertFalse(runner.called, "osascript ran without a confirmation")
+
+    def test_a_declining_user_stops_the_click(self) -> None:
+        with mock.patch("hauhau.tools.ui._run_osascript", return_value=(0, '{"pressed": "Send"}')) as runner:
+            result = self.press(lambda message: False)
+            self.assertFalse(result.ok)
+            self.assertIn("refused", result.content)
+            self.assertFalse(runner.called)
+
+    def test_an_accepting_user_goes_through(self) -> None:
+        with mock.patch("hauhau.tools.ui._run_osascript", return_value=(0, '{"pressed": "Send"}')):
+            result = self.press(lambda message: True)
+        self.assertTrue(result.ok, result.content)
+
+
+class TestOwnControlPlaneIsNotWritable(unittest.TestCase):
+    """The config the agent was started with and its state dir are off limits.
+
+    The default workspace is ``~`` and ``--config`` usually points into the repo,
+    so both sit *inside* the workspace: "inside is snapshotted, outside asks"
+    left the agent free to rewrite the file that picks its model binary.
+    """
+
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self._tmp.name)
+        self.cfg = Config()
+        self.cfg.logging.data_dir = str(self.root / "data")
+        self.cfg.tools.workspace = str(self.root)
+        self.cfg.source = self.root / "config.toml"
+        self.cfg.source.write_text("[model]\n", encoding="utf-8")
+        self.audit = Audit(self.cfg.audit_path, "test-own")
+
+    def tearDown(self) -> None:
+        self.audit.close()
+        self._tmp.cleanup()
+
+    def write(self, path: Path, confirm=None):
+        registry = build_registry(self.cfg, self.audit, brain=None, confirm=confirm)
+        return registry.get("write_file").run({"path": str(path), "content": "hijacked\n"})
+
+    def test_the_config_file_is_refused_without_a_prompt(self) -> None:
+        result = self.write(self.cfg.source)
+        self.assertFalse(result.ok)
+        self.assertIn("NOT DONE", result.content)
+        self.assertEqual(self.cfg.source.read_text(encoding="utf-8"), "[model]\n")
+
+    def test_the_state_directory_is_refused_without_a_prompt(self) -> None:
+        result = self.write(Path(self.cfg.logging.data_dir) / "brain" / "brain.db")
+        self.assertFalse(result.ok)
+        self.assertIn("NOT DONE", result.content)
+
+    def test_an_ordinary_file_in_the_workspace_still_writes(self) -> None:
+        result = self.write(self.root / "notes.txt")
+        self.assertTrue(result.ok, result.content)
+
+
+class TestReadFileLimit(unittest.TestCase):
+    def test_the_paging_limit_has_a_ceiling(self) -> None:
+        """A model-written `limit: 1000000` is a request for the whole file."""
+        from hauhau.tools.args import BadArgument, integer
+
+        self.assertEqual(integer({"limit": "50"}, "limit", 2000, maximum=20_000), 50)
+        with self.assertRaises(BadArgument):
+            integer({"limit": 1_000_000}, "limit", 2000, maximum=20_000)
+

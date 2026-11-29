@@ -399,6 +399,16 @@ class TestAppHeadless(unittest.IsolatedAsyncioTestCase):
         def close(self) -> None:
             self.closed = True
 
+
+    async def type_line(self, pilot, text: str) -> None:
+        """Put the whole line in the prompt, then submit it.
+
+        pilot.press() pays Textual's refresh per key: 8 characters cost ~0.5 s
+        per command, and typing was 25 s of the suite.
+        """
+        pilot.app.query_one("#prompt").value = text
+        await pilot.press("enter")
+
     async def _app(self, submitted: list[str] | None = None):
         submitted = submitted if submitted is not None else []
         app_class = T.make_app()
@@ -416,8 +426,7 @@ class TestAppHeadless(unittest.IsolatedAsyncioTestCase):
     async def test_a_command_becomes_a_block(self) -> None:
         window, _ui, _submitted = await self._app()
         async with window.run_test() as pilot:
-            await pilot.press(*"echo hej")
-            await pilot.press("enter")
+            await self.type_line(pilot, "echo hej")
             await pilot.pause(0.3)
             self.assertEqual(len(window.blocks), 1)
             self.assertEqual(window.blocks[0].command, "echo hej")
@@ -426,8 +435,7 @@ class TestAppHeadless(unittest.IsolatedAsyncioTestCase):
     async def test_an_ai_question_goes_to_the_agent(self) -> None:
         window, _ui, submitted = await self._app()
         async with window.run_test() as pilot:
-            await pilot.press(*"ai hur mycket disk är kvar")
-            await pilot.press("enter")
+            await self.type_line(pilot, "ai hur mycket disk är kvar")
             await pilot.pause(0.2)
             self.assertEqual(submitted, ["hur mycket disk är kvar"])
 
@@ -436,16 +444,14 @@ class TestAppHeadless(unittest.IsolatedAsyncioTestCase):
         captured: list[str] = []
         async with window.run_test() as pilot:
             window.write_ansi = captured.append  # type: ignore[method-assign]
-            await pilot.press(*":hjälp")
-            await pilot.press("enter")
+            await self.type_line(pilot, ":hjälp")
             await pilot.pause(0.2)
         self.assertTrue(any("ctrl-g" in row for row in captured), captured)
 
     async def test_clear_empties_the_console(self) -> None:
         window, _ui, _submitted = await self._app()
         async with window.run_test() as pilot:
-            await pilot.press(*"echo hej")
-            await pilot.press("enter")
+            await self.type_line(pilot, "echo hej")
             await pilot.pause(0.3)
             self.assertTrue(window.terminal_view().children)
             await pilot.press("ctrl+l")
@@ -455,11 +461,9 @@ class TestAppHeadless(unittest.IsolatedAsyncioTestCase):
     async def test_rerun_replays_the_last_block(self) -> None:
         window, _ui, _submitted = await self._app()
         async with window.run_test() as pilot:
-            await pilot.press(*"echo ett")
-            await pilot.press("enter")
+            await self.type_line(pilot, "echo ett")
             await pilot.pause(0.3)
-            await pilot.press(*":kör 1")
-            await pilot.press("enter")
+            await self.type_line(pilot, ":kör 1")
             await pilot.pause(0.3)
             self.assertEqual([block.command for block in window.blocks], ["echo ett", "echo ett"])
 
@@ -476,8 +480,7 @@ class TestAppHeadless(unittest.IsolatedAsyncioTestCase):
         with mock.patch.object(T, "MAX_CONSOLE_WIDGETS", 4):
             async with window.run_test() as pilot:
                 for _ in range(6):
-                    await pilot.press(*"echo hej")
-                    await pilot.press("enter")
+                    await self.type_line(pilot, "echo hej")
                     await pilot.pause(0.15)
                 children = len(window.terminal_view().children)
         self.assertLessEqual(children, 4, "old blocks must leave the tree")

@@ -17,6 +17,7 @@ from __future__ import annotations
 import http.client
 import json
 import math
+import time
 import urllib.error
 import urllib.request
 from collections.abc import Callable, Iterable
@@ -52,6 +53,17 @@ class Usage:
     completion_tokens: int = 0
     tok_per_second: float = 0.0
     prompt_per_second: float = 0.0
+    # Prompt tokens the server reused from its prefix cache. llama-server reports
+    # this as timings.cache_n and it was thrown away: without it nobody can tell
+    # whether a prompt edit costs a re-prefill of the whole conversation.
+    cached_tokens: int = 0
+
+    @property
+    def cache_reuse(self) -> float:
+        """Share of the prompt that came from the cache, 0..1."""
+        if self.prompt_tokens <= 0:
+            return 0.0
+        return min(1.0, self.cached_tokens / self.prompt_tokens)
 
 
 @dataclass
@@ -88,9 +100,13 @@ class LlamaClient:
         headers = {"Content-Type": "application/json"}
         return urllib.request.Request(url, data=data, headers=headers, method="POST" if data else "GET")
 
+    # The backend is always local: never route it through a system proxy, which
+    # would receive the whole conversation.
+    _OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
     def _open(self, req: urllib.request.Request):
         try:
-            return urllib.request.urlopen(req, timeout=self.timeout)
+            return self._OPENER.open(req, timeout=self.timeout)
         except urllib.error.HTTPError as exc:
             try:
                 body = exc.read().decode("utf-8", "replace")[:600]
@@ -226,8 +242,16 @@ class LlamaClient:
             return []
         return [
             ToolCall(
-                id=(tc.get("id") or f"call_{i}") if isinstance(tc, dict) else f"call_{i}",
-                name=((tc.get("function") or {}).get("name") or "") if isinstance(tc, dict) else "",
+                id=(
+                    (tc.get("id") or f"call_{i}")
+                    if isinstance(tc, dict) and isinstance(tc.get("id"), str)
+                    else f"call_{i}"
+                ),
+                name=(
+                    ((tc.get("function") or {}).get("name") or "")
+                    if isinstance(tc, dict) and isinstance(tc.get("function") or {}, dict)
+                    else ""
+                ),
                 arguments=LlamaClient._args((tc.get("function") or {}) if isinstance(tc, dict) else {}),
             )
             for i, tc in enumerate(raw)
@@ -261,6 +285,13 @@ class LlamaClient:
         if "timings" in event:
             out.usage.tok_per_second = self._rate(event["timings"], "predicted_per_second")
             out.usage.prompt_per_second = self._rate(event["timings"], "prompt_per_second")
+            # Streaming is the normal path, and it used to drop cache_n while
+            # _parse_full kept it: every turn reported "0% of the prompt came
+            # from the cache", which is exactly the number that tells whether an
+            # edit to the head of the prompt cost a full re-prefill.
+            timings = event["timings"]
+            if isinstance(timings, dict):
+                out.usage.cached_tokens = self._tokens(timings, "cache_n", out.usage.cached_tokens)
         usage = event.get("usage")
         if isinstance(usage, dict) and usage:
             out.usage.prompt_tokens = self._tokens(usage, "prompt_tokens", out.usage.prompt_tokens)
@@ -298,11 +329,15 @@ class LlamaClient:
         )
         if call.get("id"):
             slot["id"] = call["id"]
-        function = call.get("function") or {}
-        if function.get("name"):
-            slot["name"] += function["name"]
-        if function.get("arguments"):
-            slot["args"] += function["arguments"]
+        function = call.get("function")
+        if not isinstance(function, dict):
+            function = {}
+        name = function.get("name")
+        if isinstance(name, str) and name:
+            slot["name"] += name
+        arguments = function.get("arguments")
+        if isinstance(arguments, str) and arguments:
+            slot["args"] += arguments
 
     def _parse_full(self, data: dict) -> Completion:
         choice, msg = self._shape(data)
@@ -313,8 +348,11 @@ class LlamaClient:
             usage = {}
         if not isinstance(timings, dict):
             timings = {}
+        content = msg.get("content")
+        if not isinstance(content, str):
+            content = "" if content is None else json.dumps(content, ensure_ascii=False)
         return Completion(
-            content=msg.get("content") or "",
+            content=content,
             reasoning=msg.get("reasoning_content") or "",
             tool_calls=calls,
             finish_reason=choice.get("finish_reason") or "",
@@ -323,6 +361,7 @@ class LlamaClient:
                 completion_tokens=self._tokens(usage, "completion_tokens"),
                 tok_per_second=self._rate(timings, "predicted_per_second"),
                 prompt_per_second=self._rate(timings, "prompt_per_second"),
+                cached_tokens=self._tokens(timings, "cache_n"),
             ),
             model=data.get("model", ""),
         )
@@ -338,31 +377,47 @@ class LlamaClient:
         seen_event = False
         preview = ""
         done = False
-        for raw in resp:
-            line = raw.decode("utf-8", "replace").strip()
-            if not line:
-                continue
-            if not line.startswith("data:"):
-                # A proxy error page or a JSON error body answers 200 with
-                # something that is not a stream. Returning an empty Completion
-                # there ended the turn with no answer and no error panel.
-                preview = preview or line
-                continue
-            chunk = line[5:].strip()
-            if chunk == "[DONE]":
-                done = True
-                break
-            try:
-                event = json.loads(chunk)
-            except json.JSONDecodeError:
-                continue
-            if isinstance(event, dict):
-                seen_event = True
-                self._stream_event(out, event, pending, on_token, on_reasoning)
+        # Idle deadline, refreshed on every event: the socket timeout alone let a
+        # stalled stream hang forever, but a fixed total cap killed a healthy slow
+        # one - 1024 tokens at 5 tok/s plus 5k of prefill is past 300 s on a CPU
+        # box, and the partial answer was thrown away.
+        deadline = time.monotonic() + self.timeout
+        try:
+            for raw in resp:
+                if time.monotonic() > deadline:
+                    raise LLMError(f"stream stalled for {self.timeout}s without finishing")
+                deadline = time.monotonic() + self.timeout
+
+                line = raw.decode("utf-8", "replace").strip()
+                if not line:
+                    continue
+                if not line.startswith("data:"):
+                    # A proxy error page or a JSON error body answers 200 with
+                    # something that is not a stream. Returning an empty Completion
+                    # there ended the turn with no answer and no error panel.
+                    preview = preview or line
+                    continue
+                chunk = line[5:].strip()
+                if chunk == "[DONE]":
+                    done = True
+                    break
+                try:
+                    event = json.loads(chunk)
+                except json.JSONDecodeError:
+                    continue
+                if isinstance(event, dict):
+                    seen_event = True
+                    self._stream_event(out, event, pending, on_token, on_reasoning)
+        except (http.client.HTTPException, OSError) as exc:
+            raise LLMError(f"stream interrupted: {exc}") from exc
         # Only markup counts as "not a stream": an SSE stream may still carry
         # comments and malformed lines, and those are skipped silently.
         if not seen_event and not done and preview[:1] in ("<", "{"):
             raise LLMError(f"backend answered 200 but sent no stream: {preview[:200]!r}")
+        if not done and not out.finish_reason and seen_event:
+            # The connection closed mid-stream: a partial answer must not look
+            # like a complete one.
+            raise LLMError("stream ended before [DONE]; the answer is incomplete")
         out.tool_calls = [
             ToolCall(id=slot["id"] or f"call_{i}", name=slot["name"], arguments=slot["args"])
             for i, slot in sorted(pending.items())

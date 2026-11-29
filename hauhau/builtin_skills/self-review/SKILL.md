@@ -2,6 +2,7 @@
 name: self-review
 description: Review code you just wrote or edited, before reporting done. Use after every write_file or edit that changed program code, not only when asked.
 allowed-tools: ["shell", "read_file", "grep", "find"]
+triggers: ["självgranskning", "self-review"]
 ---
 
 # self-review

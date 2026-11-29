@@ -10,14 +10,15 @@ from pathlib import Path
 from hauhau.audit import Audit
 from hauhau.config import Config
 from hauhau.skills import (
+    INDEX_LINE_CHARS,
     MAX_LISTED,
-    TRIGGER_CHARS,
     Skill,
     builtin_dir,
     discover,
     load_skill,
     parse_skill,
     prompt_block,
+    route,
     skill_dirs,
 )
 from hauhau.tools import build_registry
@@ -237,11 +238,31 @@ class TestDiscover(unittest.TestCase):
     def test_dirs_from_config(self) -> None:
         cfg = Config()
         cfg.logging.data_dir = str(self.root / "data")
+        cfg.tools.workspace = str(self.root / "project")
         cfg.skills.dirs = [str(self.root / "extra")]
         dirs = skill_dirs(cfg)
         self.assertEqual(dirs[0], self.root / "extra")
-        self.assertEqual(dirs[1], cfg.data_dir / "skills")
+        self.assertEqual(dirs[1], self.root / "project" / "skills")
+        self.assertEqual(dirs[2], cfg.data_dir / "skills")
         self.assertEqual(dirs[-1], builtin_dir())
+
+    def test_the_project_skills_folder_wins_over_the_user_dir(self) -> None:
+        """Skills belong in the repository, so its copy is the authoritative one."""
+        cfg = Config()
+        cfg.logging.data_dir = str(self.root / "data")
+        cfg.tools.workspace = str(self.root / "project")
+        for base, body in ((cfg.data_dir / "skills", "user copy"), (self.root / "project" / "skills", "repo copy")):
+            folder = base / "shared"
+            folder.mkdir(parents=True)
+            (folder / "SKILL.md").write_text(
+                "---\nname: shared\ndescription: A shared skill. Use when testing.\n---\n\n"
+                f"{body}\n",
+                encoding="utf-8",
+            )
+        skills, warnings = discover(skill_dirs(cfg))
+        self.assertEqual(warnings, [])
+        found = {skill.name: skill for skill in skills}
+        self.assertIn("repo copy", found["shared"].body)
 
 
 class TestSkillTool(unittest.TestCase):
@@ -301,7 +322,9 @@ class TestUiTool(unittest.TestCase):
         self.cfg = Config()
         self.cfg.logging.data_dir = str(self.root / "data")
         self.audit = Audit(self.cfg.audit_path, "ui-test")
-        self.registry = build_registry(self.cfg, self.audit)
+        # These tests are about the JXA the tool builds, not about the policy;
+        # ui press/set refuses without a prompt (see tests/test_tools.py).
+        self.registry = build_registry(self.cfg, self.audit, confirm=lambda message: True)
         self._real = ui_module._run_osascript
 
     def tearDown(self) -> None:
@@ -404,24 +427,35 @@ class TestPromptBlock(unittest.TestCase):
         skill = Skill("a", "word " * 200, "body", Path("/x/a/SKILL.md"))
         line = [ln for ln in prompt_block([skill]).splitlines() if ln.startswith("- a:")]
         self.assertEqual(len(line), 1)
-        self.assertLess(len(line[0]), 200)
+        self.assertLessEqual(len(line[0]), INDEX_LINE_CHARS + 6)
         self.assertTrue(line[0].endswith("…"))
 
-    def test_a_clipped_description_keeps_its_routing_cue(self) -> None:
-        # The trailing "Use when …" sentence is what the prompt tells the model to
-        # route on, and clipping from the end always cut it off.
-        description = "word " * 40 + "Sentence. Use when the user asks for a review of the package."
-        skill = Skill("a", description, "body", Path("/x/a/SKILL.md"))
+    def test_the_line_carries_the_routing_words_and_the_cue(self) -> None:
+        """What the model routes on: the same words the router matches, plus when."""
+        skill = Skill("a", "Does a thing. Use when the user asks for a review of the package.",
+                      "body", Path("/x/a/SKILL.md"), triggers=("review", "granska"))
         line = next(ln for ln in prompt_block([skill]).splitlines() if ln.startswith("- a:"))
-        self.assertIn("Use when the user asks for a review", line)
-        self.assertIn("…", line)
-        self.assertLessEqual(len(line), TRIGGER_CHARS + 5, "the cue must not blow the budget")
+        self.assertIn("review", line)
+        self.assertIn("Use when the user asks", line)
+        self.assertLessEqual(len(line), INDEX_LINE_CHARS + 6)
 
-    def test_a_clipped_description_does_not_end_mid_word(self) -> None:
+    def test_a_clipped_line_does_not_end_mid_word(self) -> None:
         skill = Skill("a", "Alphabetisation " * 30, "body", Path("/x/a/SKILL.md"))
         line = next(ln for ln in prompt_block([skill]).splitlines() if ln.startswith("- a:"))
         head = line.removesuffix("…").split(": ", 1)[1]
         self.assertTrue(head.endswith("Alphabetisation"), head)
+
+    def test_the_whole_installed_index_stays_within_budget(self) -> None:
+        """~600 prompt tokens for 27 skills; more than that cost /eval 7 points."""
+        cfg = Config()
+        cfg.tools.workspace = str(Path(__file__).resolve().parents[1])
+        skills, _ = discover(skill_dirs(cfg))
+        self.assertGreaterEqual(len(skills), 4, "discovery returned nothing to budget")
+        block = prompt_block(skills)
+        self.assertGreater(len(block.splitlines()), 4, block)
+        self.assertLessEqual(len(block), 2500, f"index is {len(block)} chars for {len(skills)} skills")
+        for line in block.splitlines():
+            self.assertLessEqual(len(line), 260 if line.startswith("Skills:") else INDEX_LINE_CHARS + 6)
 
     def test_the_list_is_capped(self) -> None:
         skills = [
@@ -441,7 +475,7 @@ class TestReviewFollowups(unittest.TestCase):
         self.cfg = Config()
         self.cfg.logging.data_dir = str(self.root / "data")
         self.audit = Audit(self.cfg.audit_path, "review-followups")
-        self.registry = build_registry(self.cfg, self.audit)
+        self.registry = build_registry(self.cfg, self.audit, confirm=lambda message: True)
         self._real = ui_module._run_osascript
         self.captured: list[str] = []
 
@@ -547,3 +581,84 @@ class TestAllowedToolSpellings(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestRouter(unittest.TestCase):
+    """The skill a question is about is a lookup, not a judgement."""
+
+    @staticmethod
+    def _skill(name: str, triggers: tuple[str, ...]) -> Skill:
+        return Skill(name=name, description=f"{name} skill.", body="body", path=Path(f"/tmp/{name}/SKILL.md"),
+                     allowed_tools=(), triggers=triggers)
+
+    def test_the_unique_trigger_wins(self) -> None:
+        skills = [
+            self._skill("caddy-bana", ("caddy", "dfsf")),
+            self._skill("vag-verktyg", ("vag", "vcds")),
+        ]
+        self.assertEqual(route("vilken adress har klustret i min dfsf?", skills).name, "caddy-bana")
+
+    def test_a_tie_is_left_to_the_model(self) -> None:
+        skills = [
+            self._skill("a-skill", ("boten",)),
+            self._skill("b-skill", ("kraschar",)),
+        ]
+        self.assertIsNone(route("varför kraschar boten", skills))
+
+    def test_the_skill_name_alone_routes(self) -> None:
+        skills = [self._skill("git-safety", ("commit",))]
+        self.assertEqual(route("läs git-safety först", skills).name, "git-safety")
+
+    def test_no_trigger_no_route(self) -> None:
+        self.assertIsNone(route("hur mycket disk är fri", [self._skill("x-skill", ("dfsf",))]))
+        self.assertIsNone(route("", [self._skill("x-skill", ("dfsf",))]))
+        self.assertIsNone(route("dfsf", [self._skill("x-skill", ())]))
+
+    def test_a_shared_trigger_scores_below_a_specific_one(self) -> None:
+        skills = [
+            self._skill("python-project", ("python",)),
+            self._skill("effektiv-kod", ("python", "profilera")),
+        ]
+        self.assertEqual(route("profilera python", skills).name, "effektiv-kod")
+
+    def test_every_installed_skill_can_be_routed(self) -> None:
+        """A skill without triggers is only reachable by its description."""
+        skills, warnings = discover([builtin_dir()])
+        self.assertEqual(warnings, [])
+        self.assertGreaterEqual(len(skills), 4, "discovery returned nothing to route")
+        missing = [skill.name for skill in skills if not skill.triggers]
+        self.assertEqual(missing, [])
+
+
+class TestSkillFileGuards(unittest.TestCase):
+    """A skill file is data from disk: symlinks, huge files and bad bytes refused."""
+
+    def test_a_symlinked_skill_file_is_refused(self) -> None:
+        from hauhau.skills import SkillError, load_skill
+
+        with tempfile.TemporaryDirectory() as tmp:
+            real = Path(tmp) / "real.md"
+            real.write_text("---\nname: x\n---\nbody\n", encoding="utf-8")
+            link = Path(tmp) / "SKILL.md"
+            link.symlink_to(real)
+            with self.assertRaises(SkillError):
+                load_skill(link)
+
+    def test_an_oversized_skill_file_is_refused(self) -> None:
+        from hauhau.skills import SkillError, load_skill
+
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "SKILL.md"
+            path.write_text("---\nname: x\n---\n" + "a" * (1024 * 1024 + 10), encoding="utf-8")
+            with self.assertRaises(SkillError):
+                load_skill(path)
+
+    def test_invalid_utf8_is_a_skill_error(self) -> None:
+        from hauhau.skills import SkillError, load_skill
+
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "SKILL.md"
+            path.write_bytes(b"---\nname: x\n---\n\xff\xfe bad bytes\n")
+            with self.assertRaises(SkillError):
+                load_skill(path)
+

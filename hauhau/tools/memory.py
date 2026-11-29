@@ -70,9 +70,9 @@ def build(cfg, audit, brain) -> list[Tool]:
         Tool(
             name="note_lesson",
             description=(
-                "Record a procedure the moment you work it out: the command that finally "
-                "succeeded, the file that held the answer. Use it after looking something up or "
-                "trying twice, so the next attempt costs one rag_query."
+                "Record a procedure the moment you work it out - the command that finally "
+                "succeeded, the file that held the answer. Use after looking something up or "
+                "trying twice."
             ),
             parameters={
                 "type": "object",
@@ -90,8 +90,8 @@ def build(cfg, audit, brain) -> list[Tool]:
         Tool(
             name="rag_write",
             description=(
-                "Store a durable fact: a user preference, something about this machine or project, "
-                "or a procedure that worked. Deduplicated automatically."
+                "Store a durable fact: a preference, a fact about this machine or project, or a "
+                "procedure that worked. Deduplicated."
             ),
             parameters={
                 "type": "object",

@@ -2,6 +2,10 @@
 __pycache__/
 *.pyc
 *.egg-info/
+.ruff_cache/
+.pytest_cache/
+build/
+dist/
 .DS_Store
 logs/
 sessions/

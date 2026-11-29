@@ -15,6 +15,7 @@ from __future__ import annotations
 import contextlib
 import json
 import re
+import string
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -226,11 +227,18 @@ def validate(text: str, *, current: str = "") -> str | None:
         return f"too short ({len(text)} chars, need {floor})"
     if len(text) > MAX_CHARS:
         return f"too long ({len(text)} chars, limit {MAX_CHARS})"
+    # The agent formats the personality with name=..., and a stray brace in the
+    # rewrite would crash every turn after it is adopted. Never execute .format
+    # on model-generated text (AttributeError escapes the old guard, and a
+    # width spec like {name:999999999999} is a memory bomb): inspect the fields
+    # instead.
     try:
-        text.format(name="Hauhau")
-    except (KeyError, IndexError, ValueError) as exc:
-        # The agent formats the personality with name=..., and a stray brace in
-        # the rewrite would crash every turn after it is adopted.
+        for _, field, spec, conversion in string.Formatter().parse(text):
+            if field is None:
+                continue
+            if field != "name" or spec or conversion:
+                return f"only the plain {{{{name}}}} placeholder is allowed (found {{{{{field}:{spec}}}}})"
+    except (ValueError, IndexError) as exc:
         return f"breaks the {{name}} template: {exc.__class__.__name__}"
     return None
 

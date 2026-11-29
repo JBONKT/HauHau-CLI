@@ -119,7 +119,7 @@ class MainTestCase(unittest.TestCase):
                 cli, "make_console", lambda: Console(file=self.out, width=100, force_terminal=False)
             ),
             mock.patch.object(cli, "make_prompt_session", lambda *a, **k: session),
-            mock.patch.object(cli, "probe", lambda: PROFILE),
+            mock.patch.object(cli, "probe", lambda **_kwargs: PROFILE),
         ):
             code = cli.main(["--data-dir", str(self.root / data_dir), *argv])
         return code, self.out.getvalue()

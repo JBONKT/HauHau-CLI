@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import os
+import shutil
 import sys
 import time
 from pathlib import Path
@@ -25,6 +26,7 @@ from .evolve import (
     DEFAULT_TASKS,
     TUNABLE,
     PromptStore,
+    SuiteResult,
     available,
     benchmark,
     benchmark_prompt,
@@ -73,6 +75,7 @@ from .ui import (
     nearest_command,
     note,
     prompt_glyph,
+    sanitize,
     short_name,
     toolbar_text,
 )
@@ -158,6 +161,7 @@ class Repl:
             "/config": self.cmd_config,
             "/audit": self.cmd_audit,
             "/context": self.cmd_context,
+            "/undo": self.cmd_undo,
             "/clear": self.cmd_clear,
             "/save": self.cmd_save,
             "/quit": self.cmd_quit,
@@ -221,7 +225,7 @@ class Repl:
             note(self.console, f"only {len(entries)} tool results are kept; /show 1 is the latest", WARN)
             return
         name, result = entries[index - 1]
-        body = clip_text(result.content or "(no output)", self.cfg.tools.max_output_chars)
+        body = sanitize(clip_text(result.content or "(no output)", self.cfg.tools.max_output_chars))
         heading = f"{name} {'✓' if result.ok else '✗'} · {index} of {len(entries)}"
         self.console.print(
             Panel(
@@ -339,7 +343,7 @@ class Repl:
                 self.console,
                 f"memory: {arg.strip()}",
                 ["id", "kind", "score", "text"],
-                [[str(h.id), h.kind, f"{h.score:.2f}", h.text] for h in hits],
+                [[str(h.id), h.kind, f"{h.score:.2f}", sanitize(h.text)] for h in hits],
                 no_wrap=3,
             )
             return
@@ -435,7 +439,31 @@ class Repl:
 
     def _eval_prompt_text(self, text: str) -> str:
         """The personality is the part under test, not the per-session context."""
-        return text.format(name=self.cfg.agent.name)
+        from .agent import Agent
+
+        # Same guard as every turn: a stored prompt file with a stray brace must
+        # not raise KeyError out of /prompt try N.
+        return Agent._personality(text, self.cfg.agent.name)
+
+    def _eval_prompt_for(self, task) -> str:
+        """A real turn's prompt for one eval task: personality, skills, routing.
+
+        Without the skill index a routing task measures nothing - the model
+        cannot load a skill it was never told about.
+        """
+        from .skills import prompt_block, route, route_hint
+
+        parts = [self._eval_prompt_text(self.cfg.agent.personality)]
+        if not self.skills or not getattr(task, "needs_skills", False):
+            return parts[0]
+        block = prompt_block(self.skills)
+        if block:
+            parts.append(block)
+        if getattr(self.cfg.skills, "router", "hint") != "off":
+            skill = route(task.prompt, self.skills)
+            if skill is not None:
+                parts.append(route_hint(skill))
+        return "\n\n".join(parts)
 
     def _save_config(self, what: str) -> Path:
         """Snapshot the config, then write it. Never edit it behind the user's back."""
@@ -445,39 +473,75 @@ class Repl:
             self.audit.log("snapshot", path=str(target), copy=str(copy), why=what)
         return config_mod.save(self.cfg, target)
 
-    def cmd_eval(self, _arg: str) -> None:
+    def cmd_eval(self, arg: str) -> None:
         tasks = self._eval_tasks()
         if not tasks:
             note(self.console, "no eval tasks apply to the current tool set", WARN)
             return
+        try:
+            runs = max(1, min(5, int(arg))) if arg.strip() else 1
+        except ValueError:
+            note(self.console, "/eval takes a repeat count, 1-5 (3 runs pass^3)", WARN)
+            return
         seen = {"n": 0}
+        results: list[SuiteResult] = []
+        failed_ever: dict[str, str] = {}
 
-        with Progress(self.console, f"playing {len(tasks)} eval tasks…") as progress:
+        with Progress(self.console, f"playing {len(tasks)} eval tasks, {runs} run(s)…") as progress:
 
             def on_task(name: str) -> None:
                 seen["n"] += 1
-                progress.update(f"task {seen['n']}/{len(tasks)}: {name}")
+                progress.update(f"task {seen['n']}/{len(tasks) * runs}: {name}")
 
-            try:
-                result = run_suite(
-                    self.client,
-                    tasks,
-                    system_prompt=self._eval_prompt_text(self.cfg.agent.personality),
-                    tools=self.agent.registry.schemas(),
-                    progress=on_task,
-                )
-            except LLMError as exc:
-                error_panel(self.console, f"eval failed: {exc}")
-                return
-            progress.step(f"scored {result.summary()} in {result.seconds:.1f}s")
-        self.audit.log("eval", score=round(result.score, 3), passed=result.passed, total=result.total)
-        self._table("Eval", [("score", result.summary()), ("seconds", f"{result.seconds:.1f}")])
-        if result.failures:
+            for run in range(runs):
+                try:
+                    result = run_suite(
+                        self.client,
+                        tasks,
+                        system_prompt=self._eval_prompt_text(self.cfg.agent.personality),
+                        tools=self.agent.registry.schemas(),
+                        prompt_for=self._eval_prompt_for,
+                        progress=on_task,
+                    )
+                except LLMError as exc:
+                    error_panel(self.console, f"eval failed on run {run + 1}: {exc}")
+                    return
+                results.append(result)
+                for name, detail in result.failures:
+                    failed_ever.setdefault(name, detail)
+                progress.step(f"run {run + 1}: {result.summary()} in {result.seconds:.1f}s")
+
+        best = max(results, key=lambda item: item.passed)
+        passed = sum(item.passed for item in results)
+        tokens = sum(item.tokens for item in results)
+        rows = [
+            ("score", f"{best.summary()} (best of {runs})"),
+            ("seconds", f"{sum(item.seconds for item in results):.1f}"),
+            (
+                "tokens per passed task",
+                f"{tokens // passed if passed else tokens} tokens",
+            ),
+        ]
+        if runs > 1:
+            # pass^k: a task that passed once but failed once was luck, and the
+            # number that matters for trust is the one that holds every run.
+            consistent = len(tasks) - len(failed_ever)
+            rows.append((f"pass^{runs}", f"{consistent}/{len(tasks)} tasks passed every run"))
+        self._table("Eval", rows)
+        self.audit.log(
+            "eval",
+            score=round(best.score, 3),
+            passed=best.passed,
+            total=best.total,
+            runs=runs,
+            tokens=tokens,
+        )
+        if failed_ever:
             data_table(
                 self.console,
                 "Failed tasks",
                 ["task", "why"],
-                [[name, detail] for name, detail in result.failures],
+                [[name, detail] for name, detail in failed_ever.items()],
                 no_wrap=1,
             )
 
@@ -815,6 +879,10 @@ class Repl:
                 ("short-call latency", f"{latency:.2f}s"),
                 ("generation", f"{run.usage.tok_per_second:.1f} tok/s"),
                 ("prompt eval", f"{run.usage.prompt_per_second:.1f} tok/s"),
+                (
+                    "cache reuse",
+                    f"{run.usage.cache_reuse:.0%} of {run.usage.prompt_tokens} prompt tokens",
+                ),
                 ("tokens", f"{run.usage.completion_tokens} completion"),
                 ("sample", (run.content or warm.content)[:60].replace("\n", " ")),
             ],
@@ -837,6 +905,19 @@ class Repl:
         )
 
     def cmd_audit(self, arg: str) -> None:
+        if arg.strip() in ("stats", "--stats"):
+            self._audit_stats()
+            return
+        if arg.strip() == "verify":
+            # The chain is only worth something if something reads it.
+            problems = self.audit.verify()
+            if not problems:
+                note(self.console, "audit chain verifies (keyed, no truncation)")
+                return
+            for problem in problems[:20]:
+                error_panel(self.console, f"audit: {problem}")
+            note(self.console, f"{len(problems)} problem(s) in {self.audit.path}")
+            return
         try:
             count = int(arg) if arg.strip() else 10
         except ValueError:
@@ -851,17 +932,156 @@ class Repl:
             detail = {k: v for k, v in entry.items() if k not in ("ts", "session", "event")}
             self.console.print(Text(f"{when} {event} {detail}", style="dim"), soft_wrap=True, markup=False)
 
+    def _audit_stats(self, entries: int = 2000) -> None:
+        """Which tool fails, and how often - read from the log that already exists.
+
+        ``audit.jsonl`` records every call with ``ok``; nothing aggregated it, so
+        "the grep tool is flaky" stayed a feeling. Failures are the cheapest
+        signal for which tool description to rewrite.
+        """
+        rows = self.audit.tail(entries)
+        if not rows:
+            note(self.console, "audit log is empty", WARN)
+            return
+        counts: dict[str, list[int]] = {}
+        failures: list[str] = []
+        nudges: dict[str, int] = {}
+        for entry in rows:
+            event = entry.get("event")
+            if event == "tool":
+                name = str(entry.get("name", "?"))
+                bucket = counts.setdefault(name, [0, 0])
+                if entry.get("ok", True):
+                    bucket[0] += 1
+                else:
+                    bucket[1] += 1
+                    failures.append(f"{name}: {str(entry.get('args'))[:80]}")
+            elif event == "nudge":
+                kind = str(entry.get("kind", "?"))
+                nudges[kind] = nudges.get(kind, 0) + 1
+        if not counts:
+            note(self.console, "no tool calls in the log yet", WARN)
+            return
+        table = []
+        for name, (ok_count, fail_count) in sorted(
+            counts.items(), key=lambda pair: pair[1][1], reverse=True
+        ):
+            total = ok_count + fail_count
+            table.append(
+                [
+                    name,
+                    str(total),
+                    str(fail_count),
+                    f"{fail_count / total:.0%}" if total else "0%",
+                ]
+            )
+        data_table(
+            self.console,
+            f"Tool use (last {len(rows)} entries)",
+            ["tool", "calls", "failed", "rate"],
+            table,
+            no_wrap=1,
+        )
+        if nudges:
+            self._table("Nudges", [(kind, str(value)) for kind, value in sorted(nudges.items())])
+        for line in failures[-5:]:
+            note(self.console, f"last failure - {line}", WARN)
+
     def cmd_context(self, _arg: str) -> None:
         used = estimate_messages_tokens(self.agent.messages)
+        rows = self.agent.slot_report(self.agent._last_user_text())
+        total = sum(value for _label, value in rows)
+        window = self.cfg.model.n_ctx
         self._table(
             "Context",
             [
                 ("messages", str(len(self.agent.messages))),
                 ("turns", str(self.agent.turn_count())),
-                ("estimated tokens", f"{used} / {self.cfg.agent.context_budget_tokens}"),
+                ("history", f"{used} / {self.cfg.agent.context_budget_tokens} tokens"),
+                (
+                    "whole request",
+                    f"{total} / {window} tokens ({total / max(1, window):.0%} of n_ctx)",
+                ),
+                (
+                    "kv cache",
+                    f"~{int(window * self.cfg.model.kv_kb_per_token / 1024)} MB of RAM for {window} tokens",
+                ),
                 ("summarised", "yes" if self.agent.summary else "no"),
             ],
         )
+        # Which block is big, in prompt order: the total says "full", this says
+        # what to shorten.
+        self._table(
+            "Prompt slots",
+            [(label, f"{value} tokens") for label, value in rows],
+        )
+
+    def _snapshot_pairs(self, limit: int = 400) -> list[tuple[Path, Path]]:
+        """(copy, original) for every write that was snapshotted, newest first.
+
+        The snapshot file name only carries the basename, so the original path
+        comes from the audit line that recorded the pair - the same line that
+        makes the write traceable in the first place.
+        """
+        seen: set[str] = set()
+        pairs: list[tuple[Path, Path]] = []
+        for entry in reversed(self.audit.tail(limit)):
+            if entry.get("event") != "snapshot":
+                continue
+            copy, original = entry.get("copy"), entry.get("path")
+            if not copy or not original or original in seen:
+                continue
+            copy_path = Path(str(copy))
+            if not copy_path.is_file():
+                continue
+            seen.add(str(original))
+            pairs.append((copy_path, Path(str(original))))
+        return pairs
+
+    def cmd_undo(self, arg: str) -> None:
+        """Put a snapshotted file back. The current version is snapshotted first.
+
+        Every write already copies the previous version into ``.snapshots``; until
+        now nothing could use it, so one bad ``edit_file`` was unrecoverable
+        outside git.
+        """
+        pairs = self._snapshot_pairs()
+        if not pairs:
+            note(self.console, "no snapshots yet - nothing has been overwritten", WARN)
+            return
+        if arg.strip() in ("--list", "list"):
+            rows = [
+                [str(index), copy.name, str(original)]
+                for index, (copy, original) in enumerate(pairs[:10], start=1)
+            ]
+            data_table(self.console, "Snapshots", ["#", "copy", "original"], rows, no_wrap=2)
+            note(self.console, "/undo <number> puts one back")
+            return
+        try:
+            index = int(arg) if arg.strip() else 1
+        except ValueError:
+            note(self.console, "/undo takes a number of /undo --list", WARN)
+            return
+        if not 1 <= index <= len(pairs):
+            note(self.console, f"only {len(pairs)} snapshots - /undo --list shows them", WARN)
+            return
+        copy, original = pairs[index - 1]
+        backup = snapshot_file(original, self.cfg.snapshots_dir) if original.is_file() else None
+        try:
+            original.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(copy, original)
+        except OSError as exc:
+            error_panel(self.console, f"could not restore {original}: {exc}")
+            return
+        self.audit.log(
+            "snapshot.restore",
+            path=str(original),
+            from_copy=str(copy),
+            backup=str(backup) if backup else None,
+        )
+        note(self.console, f"restored {original.name} from {copy.name}", OK)
+        if backup:
+            note(self.console, f"the version that was there is kept as {backup.name}", OK)
 
     def cmd_clear(self, _arg: str) -> None:
         self.agent.reset()
@@ -946,7 +1166,7 @@ class Repl:
             self.console,
             f"{len(rows)} match(es) for {query!r}",
             ["when", "event"],
-            [[row.when, f"{row.kind} {row.title or row.body}"[:100]] for row in rows],
+            [[row.when, sanitize(f"{row.kind} {row.title or row.body}"[:100])] for row in rows],
         )
 
     def cmd_brief(self, _arg: str) -> None:
@@ -1044,7 +1264,11 @@ def _session_path(cfg, resume: str | None) -> tuple[Path, str | None]:
     if not resume:
         return fresh, None
     if resume == "last":
-        existing = sorted(cfg.sessions_dir.glob("*.json"))
+        root = cfg.sessions_dir.resolve()
+        existing = sorted(
+            candidate for candidate in cfg.sessions_dir.glob("*.json")
+            if candidate.is_file() and not candidate.is_symlink() and root in candidate.resolve().parents
+        )
         return (existing[-1], None) if existing else (fresh, None)
     name = resume if resume.endswith(".json") else f"{resume}.json"
     candidate = cfg.sessions_dir / name
@@ -1185,15 +1409,43 @@ class Runtime:
         self._panel_cache: dict[str, Any] = {"at": 0.0, "memories": "-", "journal": "-"}
         self._memory_cache: dict[str, Any] = {"at": 0.0, "text": ""}
 
+    def _align_context(self) -> None:
+        """Make the conversation budget fit the server that actually answers.
+
+        ``model.n_ctx`` is what this build would *start* llama-server with, not
+        what the server it attached to was started with. An app that outlived a
+        config change therefore sent prompts past the window and llama-server
+        refused the turn with "request exceeds the available context size".
+        """
+        if self.client is None:
+            return
+        try:
+            props = self.client.props()
+        except Exception:  # /props is a bonus; an odd server is not fatal
+            return
+        settings = props.get("default_generation_settings") or {}
+        server_n_ctx = settings.get("n_ctx") or props.get("n_ctx")
+        try:
+            server_n_ctx = int(server_n_ctx)
+        except (TypeError, ValueError):
+            return
+        budget, warning = config_mod.clamp_context_budget(self.cfg, server_n_ctx)
+        if warning and self.console.is_terminal:
+            note(self.console, warning, WARN)
+        if warning:
+            self.audit.log("context.clamp", server_n_ctx=server_n_ctx, budget=budget)
+
     # --- startup -------------------------------------------------------
     def start(self) -> None:
         self.client = self._open_backend()
+        self._align_context()
         self.brain = self._open_brain()
         self.adopted = apply_active_prompt(self.cfg, self.prompts)
         if self.adopted is not None and self.console.is_terminal:
             note(self.console, f"system prompt v{self.adopted} active")
         self.journal = self._open_journal()
         self.skills = self._open_skills()
+        self._warn_skill_index()
         self.registry = self._build_registry(self.skills)
         self.agent = Agent(self.cfg, self.client, self.registry, self.brain, self.audit, self.ui, skills=self.skills)
         self.learner = Learner(self.cfg, self.client, self.brain, self.audit)
@@ -1208,6 +1460,29 @@ class Runtime:
             journal=self.journal, skills=self.skills,
         )
         self.repl.registry_factory = self._build_registry
+
+    def _warn_skill_index(self, budget_chars: int = 2500) -> None:
+        """Say so at startup when the resident index has grown past its budget.
+
+        Every skill costs prompt tokens on every turn, and a 27-skill index of full
+        descriptions (~990 tokens) measurably cost tool calls: `/eval` fell from
+        14/15 to 7/15. The budget is a warning, not a refusal - the index is still
+        worth its price, but the user should see when it doubled.
+        """
+        from .skills import prompt_block
+        from .util import estimate_tokens
+
+        block = prompt_block(self.skills)
+        if not block or len(block) <= budget_chars:
+            return
+        tokens = estimate_tokens(block)
+        message = (
+            f"skill index is {tokens} tokens for {len(self.skills)} skills "
+            f"(budget ~{budget_chars // 4}); shorten descriptions or trim triggers"
+        )
+        if self.console.is_terminal:
+            note(self.console, message, WARN)
+        self.audit.log("skills.index_over_budget", skills=len(self.skills), tokens=tokens)
 
     def _build_registry(self, skills):
         """The tool registry for this configuration, built from scratch.
@@ -1651,7 +1926,9 @@ def main(argv: list[str] | None = None) -> int:
         return stop.code
     console = interface[0]
 
-    profile = probe()
+    # --profile prints the server version, and a first run with no config file
+    # auto-tunes from it; every other start skips the two subprocesses.
+    profile = probe(include_server=bool(args.profile or cfg.source is None))
     if args.profile:
         _profile_report(console, cfg, profile)
         return 0

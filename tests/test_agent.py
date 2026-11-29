@@ -6,11 +6,15 @@ import unittest
 from pathlib import Path
 
 from hauhau.agent import (
+    NUDGE_DECIDE,
     UI,
     Agent,
     asks_instead_of_acting,
     commands_to_run,
+    is_continue_cue,
+    offers_to_act,
     says_it_cannot,
+    written_instead_of_called,
 )
 from hauhau.config import Config
 from hauhau.llm import Completion, ToolCall, Usage
@@ -167,14 +171,68 @@ class TestToolLoop(AgentTestCase):
         self.assertEqual(text, "handled")
         self.assertIn("malformed JSON", agent.messages[2]["content"])
 
-    def test_step_budget_forces_final_answer_without_tools(self) -> None:
+    def test_step_budget_forces_a_final_answer_without_dropping_tools(self) -> None:
+        """The last call keeps the schemas and says "no more tools" in the tail.
+
+        Dropping `tools` changes the rendered prompt from token 0, and this is the
+        largest prompt of the turn: the whole prefix cache was lost exactly when
+        it would have helped most.
+        """
         client = FakeClient([tool_call(call_id="1"), tool_call(call_id="2"), reply("forced")])
         agent = self.make_agent(client, max_steps=2)
         text = agent.run_turn("loop please")
         self.assertEqual(text, "forced")
         self.assertEqual(len(client.calls), 3)
         self.assertIsNotNone(client.calls[1]["tools"])
-        self.assertIsNone(client.calls[2]["tools"], "final call must withhold tools")
+        self.assertIsNotNone(client.calls[2]["tools"], "the schemas must stay in the request")
+        self.assertEqual(client.calls[2]["tools"], client.calls[1]["tools"])
+        self.assertIn("No further tool calls", client.calls[2]["messages"][-1]["content"])
+
+
+class TestCallWrittenAsText(AgentTestCase):
+    """This GGUF's template sometimes leaves the call in `content`.
+
+    The markup was printed as the answer and nothing ran; the loop now turns it
+    back into a call and executes it.
+    """
+
+    def test_a_written_call_is_parsed(self) -> None:
+        from hauhau.agent import parse_written_call
+
+        known = {"shell", "grep"}
+        self.assertEqual(
+            parse_written_call('shell{cmd:<|"|>ls -l /tmp<|"|>}', known),
+            ("shell", {"cmd": "ls -l /tmp"}),
+        )
+        self.assertEqual(
+            parse_written_call('grep{pattern:<|"|>TODO<|"|>,path:<|"|>/src<|"|>}<tool_call|>', known),
+            ("grep", {"pattern": "TODO", "path": "/src"}),
+        )
+        self.assertEqual(
+            parse_written_call('<|tool_call>call:shell{cmd:<|"|>echo hi<|"|>}', known),
+            ("shell", {"cmd": "echo hi"}),
+        )
+
+    def test_prose_and_unknown_tools_are_not_calls(self) -> None:
+        from hauhau.agent import parse_written_call
+
+        known = {"shell"}
+        for text in (
+            "Det finns 3 filer i /tmp.",
+            "Här är svaret: shell{cmd:x}",
+            'unknown_tool{cmd:<|"|>x<|"|>}',
+            "shell{cmd:}",
+            "",
+        ):
+            self.assertIsNone(parse_written_call(text, known), text)
+
+    def test_the_loop_runs_the_recovered_call(self) -> None:
+        client = FakeClient([reply('echo{text:<|"|>recovered<|"|>}'), reply("klart")])
+        agent = self.make_agent(client)
+        text = agent.run_turn("kor det")
+        self.assertEqual(text, "klart")
+        self.assertEqual(self.log, ["recovered"], "the written call never ran")
+        self.assertEqual(len(client.calls), 2)
 
 
 class TestTruncation(AgentTestCase):
@@ -448,6 +506,22 @@ class TestPrompt(AgentTestCase):
         self.assertIn("runs macOS", agent.system_prompt("what os"))
 
 
+class TestNoPastedCommands(unittest.TestCase):
+    """The most frequent nudge measured here was "act": a command written in a
+    code block instead of run. The rule that forbids it must be in the prompt."""
+
+    def test_the_rule_is_in_the_autonomy_block(self) -> None:
+        from hauhau.agent import AUTONOMY_RULES
+
+        self.assertIn("Never put a command in a code block", AUTONOMY_RULES)
+        self.assertIn("call the shell tool", AUTONOMY_RULES)
+
+    def test_the_rule_reaches_the_system_prompt(self) -> None:
+        cfg = Config()
+        agent = Agent(cfg, None, Registry([]))
+        self.assertIn("Never put a command in a code block", agent.system_prompt("kör testerna"))
+
+
 class TestDetectors(unittest.TestCase):
     def test_questions_are_detected(self) -> None:
         for text in ("Vill du att jag listar diskarna?", "  Ska jag köra den?  "):
@@ -507,7 +581,7 @@ class TestAutonomy(AgentTestCase):
         self.assertEqual(text, "Klart: diskarna är listade.")
         self.assertEqual(agent.nudges_this_turn, 1)
         self.assertEqual(len(client.calls), 3, "one extra step, not a new turn")
-        self.assertIn("instead of acting", client.calls[1]["messages"][0]["content"])
+        self.assertIn("instead of acting", client.calls[1]["messages"][-1]["content"])
         self.assertEqual(self.log, ["df -h"], "the nudge made it use a tool")
         self.assertIn("working out what was meant", " ".join(ui.statuses))
 
@@ -531,7 +605,23 @@ class TestAutonomy(AgentTestCase):
 
         self.assertEqual(text, "Nu löste jag det: paketet heter ripgrep.")
         self.assertEqual(agent.nudges_this_turn, 1)
-        self.assertIn("You said you cannot do this", client.calls[1]["messages"][0]["content"])
+        self.assertIn("You said you cannot do this", client.calls[1]["messages"][-1]["content"])
+
+    def test_a_quote_from_a_tool_result_is_not_a_refusal(self) -> None:
+        """A skill body saying "kan du inte …" must not nudge a finished answer.
+
+        The words come back from a tool, not from the model giving up, and the
+        extra step it caused rewrote a complete reply.
+        """
+        client = FakeClient([
+            tool_call(name="echo", args='{"text":"Kan du inte repetera felet kan du inte veta"}'),
+            reply("Reglerna: kan du inte repetera felet kan du inte veta att det är fixat."),
+        ])
+        agent = self.make_agent(client)
+        text = agent.run_turn("läs reglerna")
+
+        self.assertIn("repetera felet", text)
+        self.assertEqual(agent.nudges_this_turn, 0)
 
     def test_a_pasted_command_is_nudged_into_running_it(self) -> None:
         audit = FakeAudit()
@@ -546,7 +636,7 @@ class TestAutonomy(AgentTestCase):
         self.assertEqual(text, "Största mappen är ~/Documents.")
         self.assertEqual(self.log, ["du -sh"])
         self.assertEqual(audit.events[0]["kind"], "act")
-        self.assertIn("instead of running it", client.calls[1]["messages"][0]["content"])
+        self.assertIn("instead of running it", client.calls[1]["messages"][-1]["content"])
 
     def test_a_question_after_a_failed_tool_call_is_kept(self) -> None:
         client = FakeClient([
@@ -601,7 +691,65 @@ class TestAutonomy(AgentTestCase):
 
         for msg in agent.messages:
             self.assertNotIn("instead of acting", str(msg.get("content") or ""))
-        self.assertNotIn("instead of acting", client.calls[2]["messages"][0]["content"])
+        self.assertNotIn("instead of acting", client.calls[2]["messages"][-1]["content"])
+
+
+    def test_an_offer_before_any_work_is_done_instead(self) -> None:
+        audit = FakeAudit()
+        client = FakeClient([
+            reply("Disken är full till 91%. Ska jag rensa cachen?"),
+            tool_call(name="echo", args='{"text":"rm -rf ~/Library/Caches/x"}'),
+            reply("Klart: cachen är rensad, 4,2 GB fritt."),
+        ])
+        ui = SpyUI()
+        agent = Agent(self.cfg, client, make_registry(self.log), brain=None, audit=audit, ui=ui)
+        text = agent.run_turn("disken är full")
+
+        self.assertEqual(text, "Klart: cachen är rensad, 4,2 GB fritt.")
+        self.assertEqual(agent.nudges_this_turn, 1)
+        self.assertEqual(audit.events[0]["kind"], "decide")
+        self.assertIn("not asking permission", " ".join(ui.statuses))
+        self.assertIn("asked permission", client.calls[1]["messages"][-1]["content"])
+
+    def test_an_offer_after_work_is_left_to_the_user(self) -> None:
+        client = FakeClient([
+            tool_call(name="echo", args='{"text":"rm file"}'),
+            reply("Klart, filen är borta. Vill du att jag återställer den?"),
+        ])
+        agent = self.make_agent(client)
+        text = agent.run_turn("ta bort filen")
+
+        self.assertEqual(text, "Klart, filen är borta. Vill du att jag återställer den?")
+        self.assertEqual(agent.nudges_this_turn, 0, "extra scope is the user's call")
+
+    def test_a_call_written_as_text_is_asked_for_again(self) -> None:
+        audit = FakeAudit()
+        client = FakeClient([
+            reply('let me check\n```json\n{"tool_name": "echo", "params": {"text": "git status"}}\n```'),
+            tool_call(name="echo", args='{"text":"git status"}'),
+            reply("Klart: repot är rent."),
+        ])
+        ui = SpyUI()
+        agent = Agent(self.cfg, client, make_registry(self.log), brain=None, audit=audit, ui=ui)
+        text = agent.run_turn("kolla repot")
+
+        self.assertEqual(text, "Klart: repot är rent.")
+        self.assertEqual(self.log, ["git status"], "the call actually ran the second time")
+        self.assertEqual(audit.events[0]["kind"], "call")
+        self.assertIn("that was text, not a call", " ".join(ui.statuses))
+        self.assertIn("as JSON text instead of making the call", client.calls[1]["messages"][-1]["content"])
+
+    def test_a_bare_continue_is_self_directed(self) -> None:
+        agent = self.make_agent(FakeClient([]))
+        prompt = agent.system_prompt("continue")
+
+        self.assertIn('only said "continue"', prompt)
+        self.assertIn("Decide the next step yourself", prompt)
+        self.assertNotIn("Decide the next step yourself", agent.system_prompt("vad är klockan"))
+
+    def test_self_direction_is_off_with_autonomy_off(self) -> None:
+        agent = self.make_agent(FakeClient([]), autonomy=False)
+        self.assertNotIn("Decide the next step yourself", agent.system_prompt("continue"))
 
 
 class TestDetectorFalsePositives(unittest.TestCase):
@@ -634,6 +782,53 @@ class TestDetectorFalsePositives(unittest.TestCase):
     def test_names_in_backticks_are_not_commands(self) -> None:
         for text in ("`note_lesson` skriver till minnet.", "se `config.toml`"):
             self.assertFalse(commands_to_run(text), text)
+
+    def test_a_list_of_program_names_is_not_a_paste(self) -> None:
+        for text in (
+            "De verktyg som inte finns installerade är: `rg`, `fd`, `bat`, `tree`, `htop`, `uv`.",
+            "`mac-automation` ger dig kontroll över macOS via `defaults` och `launchctl`.",
+            "Du startar den med `hauhau` (fullskärm) eller `hauhau --tui` (dashboard).",
+        ):
+            self.assertFalse(commands_to_run(text), text)
+
+    def test_an_essay_naming_a_command_is_not_a_paste(self) -> None:
+        text = (
+            "När du vill veta vilken Python-version projektet kräver läser du pyproject.toml "
+            "i stället för att gissa, och den interpreter som används kan du se med "
+            "`python3 --version` om du vill dubbelkolla att den matchar kravet i filen, "
+            "och vilken som faktiskt kördes står i loggen."
+        )
+        self.assertGreater(len(text), 240)
+        self.assertFalse(commands_to_run(text), "explaining a command is not handing it over")
+
+    def test_offers_are_detected_in_both_languages(self) -> None:
+        for text in ("Disken är full. Ska jag rensa cachen?",
+                     "Klart, 3 filer kvar. Vill du att jag tar dem också?",
+                     "The cache is 4 GB. Shall I clear it?",
+                     "Two files match. Want me to delete them?"):
+            self.assertTrue(offers_to_act(text), text)
+
+    def test_plain_answers_and_questions_are_not_offers(self) -> None:
+        for text in ("Klart, filen är borta.", "Vilken fil menar du?",
+                     "Det kan jag inte.", ""):
+            self.assertFalse(offers_to_act(text), text)
+
+    def test_a_written_out_call_is_recognised(self) -> None:
+        for text in ('```json\n{"tool_name": "shell", "params": {"cmd": "df -h"}}\n```',
+                     '```\n{"name": "shell", "arguments": {"cmd": "df -h"}}\n```'):
+            self.assertTrue(written_instead_of_called(text), text)
+
+    def test_prose_about_tool_calls_is_not_a_written_call(self) -> None:
+        for text in ("Ett anrop skickas som en tool_call, inte som text.",
+                     'Ett anrop ser ut som {"name": "shell", "arguments": {}} i JSON.',
+                     "Klart.", ""):
+            self.assertFalse(written_instead_of_called(text), text)
+
+    def test_continue_cues_are_recognised(self) -> None:
+        for text in ("continue", "Continue.", "fortsätt", "kör igen", "go", "keep going"):
+            self.assertTrue(is_continue_cue(text), text)
+        for text in ("vad är klockan", "hjälp mig", "", "continue but write tests first"):
+            self.assertFalse(is_continue_cue(text), text)
 
 
 class TestTurnIntegrity(AgentTestCase):
@@ -689,7 +884,7 @@ class TestTurnIntegrity(AgentTestCase):
         text = agent.run_turn("kolla")
 
         self.assertEqual(text, "Ingen aning.")
-        self.assertNotIn("instead of acting", client.calls[1]["messages"][0]["content"])
+        self.assertNotIn("instead of acting", client.calls[1]["messages"][-1]["content"])
         self.assertIsNone(agent._nudge)
 
 
@@ -738,13 +933,118 @@ class TestPromptIsCacheable(unittest.TestCase):
         self.assertEqual(agent.brain.calls, 2)
         self.assertIn("andra", block)
 
-    def test_the_block_refreshes_every_third_turn(self) -> None:
+    def test_the_block_is_not_recomputed_for_a_new_question(self) -> None:
+        """A rescan per few turns re-prefilled the whole transcript.
+
+        The block is prompt *prefix*: a different text there invalidates the
+        server's cache, so recall must not move while the memories stay put.
+        """
         agent = self._agent()
         for turn in range(5):
             agent.messages.append({"role": "user", "content": f"fråga {turn}"})
             agent._memory_context(f"fråga {turn}")
-        # turns 0 and 3 recompute (0 is the first) -> 2 calls, not 5
-        self.assertEqual(agent.brain.calls, 2)
+        self.assertEqual(agent.brain.calls, 1)
+
+    def test_the_nudge_stays_out_of_the_cached_prefix(self) -> None:
+        """The nudge changes per request, so it must not break the prefix cache.
+
+        As a system slot it sat at the head of the prompt and cost a re-prefill
+        of the whole transcript - 90 %+ of the prompt - for one line that lives a
+        single request. It is a trailing user message now.
+        """
+        cfg = Config()
+        cfg.brain.enabled = True
+        agent = Agent(cfg, None, Registry([]), brain=self._Brain())
+        agent.skills = ()
+        agent.summary = "tidigare sammanfattning"
+        agent.messages = [{"role": "user", "content": "tidigare fråga"}]
+        stable = agent.system_prompt("gör det")
+        agent._nudge = NUDGE_DECIDE
+        self.assertNotIn(NUDGE_DECIDE, agent.system_prompt("gör det"))
+        messages, _ = agent._request("gör det", with_tools=False)
+        self.assertEqual(messages[0]["content"], stable, "the head must be byte-identical")
+        self.assertEqual(messages[-1], {"role": "user", "content": NUDGE_DECIDE})
+        self.assertIsNone(agent._nudge, "the nudge is spent on one request")
+
+
+class TestSlotReport(AgentTestCase):
+    """`/context` must say which block is big, not only that the prompt is."""
+
+    def test_the_slots_add_up_to_the_request(self) -> None:
+        agent = self.make_agent(FakeClient([]))
+        agent._routed = None
+        rows = dict(agent.slot_report("hej"))
+        prompt = agent.system_prompt("hej")
+        from hauhau.util import estimate_tokens
+
+        slots = sum(value for label, value in rows.items() if label not in ("history", "tool schemas"))
+        self.assertEqual(slots, sum(
+            estimate_tokens(block) for _label, block in agent._prompt_slots("hej")
+        ))
+        self.assertGreaterEqual(slots, estimate_tokens(prompt) - 5)
+
+    def test_the_labels_follow_the_prompt_order(self) -> None:
+        agent = self.make_agent(FakeClient([]))
+        labels = [label for label, _value in agent.slot_report("hej")]
+        self.assertEqual(labels[:3], ["personality", "workspace", "date"])
+        self.assertIn("autonomy", labels)
+        self.assertLess(labels.index("autonomy"), labels.index("history"))
+
+    def test_the_nudge_is_not_reported_as_a_prompt_slot(self) -> None:
+        """/context must not promise a block that is no longer in the prompt."""
+        agent = self.make_agent(FakeClient([]))
+        agent._nudge = NUDGE_DECIDE
+        labels = [label for label, _value in agent.slot_report("gör det")]
+        self.assertNotIn("nudge", labels)
+        self.assertEqual(labels[-1], "tool schemas")
+        self.assertEqual(labels[-2:], ["history", "tool schemas"])
+
+
+class TestSkillRouter(AgentTestCase):
+    """Which skill a turn is about must not depend on the model reading a list."""
+
+    def _skill(self, name="caddy-bana", triggers=("caddy", "dfsf")):
+        from hauhau.skills import Skill
+
+        return Skill(name=name, description="bilen", body="MODELL 17, 0x714", path=Path(f"/tmp/{name}/SKILL.md"),
+                     allowed_tools=(), triggers=triggers)
+
+    def _agent(self, router="hint", audit=None):
+        self.cfg.skills.router = router
+        agent = Agent(self.cfg, None, make_registry(self.log), brain=None, audit=audit, skills=[self._skill()])
+        return agent
+
+    def test_the_hint_names_the_skill_in_the_prompt(self) -> None:
+        agent = self._agent()
+        agent._routed = agent._route_skill("vilken adress har klustret i min caddy?")
+        prompt = agent.system_prompt("vilken adress har klustret i min caddy?")
+        self.assertIn("skill `caddy-bana`", prompt)
+        self.assertTrue(prompt.rstrip().endswith("which subject they meant."))
+
+    def test_load_mode_injects_the_body(self) -> None:
+        agent = self._agent(router="load")
+        agent._routed = agent._route_skill("vilken adress har caddy?")
+        prompt = agent.system_prompt("vilken adress har caddy?")
+        self.assertIn("already", prompt)
+        self.assertIn("MODELL 17, 0x714", prompt)
+
+    def test_off_mode_leaves_the_prompt_alone(self) -> None:
+        agent = self._agent(router="off")
+        self.assertIsNone(agent._route_skill("vilken adress har caddy?"))
+        agent._routed = None
+        self.assertNotIn("skill `caddy-bana`", agent.system_prompt("vilken adress har caddy?"))
+
+    def test_an_unclear_question_routes_nothing(self) -> None:
+        agent = self._agent()
+        self.assertIsNone(agent._route_skill("hur mycket disk är fri"))
+
+    def test_the_route_is_audited(self) -> None:
+        audit = FakeAudit()
+        agent = self._agent(audit=audit)
+        agent._route_skill("vilken adress har caddy?")
+        self.assertEqual([event["event"] for event in audit.events], ["skill.route"])
+        self.assertEqual(audit.events[0]["name"], "caddy-bana")
+        self.assertEqual(audit.events[0]["mode"], "hint")
 
 
 class TestPersistence(AgentTestCase):
@@ -758,6 +1058,46 @@ class TestPersistence(AgentTestCase):
         self.assertTrue(fresh.load(path))
         self.assertEqual(fresh.messages, agent.messages)
         self.assertEqual(fresh.turn_count(), 1)
+
+    def test_a_session_with_tool_calls_round_trips(self) -> None:
+        """llama-server omits call ids, so every turn's first call is call_0.
+
+        Requiring globally unique ids meant a two-step turn could not be loaded
+        back - a session the agent had just written - and the next quit wrote
+        the empty one over it.
+        """
+        agent = self.make_agent(FakeClient([]))
+        agent.messages = [
+            {"role": "user", "content": "first"},
+            {"role": "assistant", "content": "", "tool_calls": [{"id": "call_0", "function": {"name": "shell"}}]},
+            {"role": "tool", "tool_call_id": "call_0", "content": "ok"},
+            {"role": "assistant", "content": "done"},
+            {"role": "user", "content": "second"},
+            {"role": "assistant", "content": "", "tool_calls": [{"id": "call_0", "function": {"name": "shell"}}]},
+            {"role": "tool", "tool_call_id": "call_0", "content": "ok"},
+        ]
+        path = self.root / "sessions" / "s2.json"
+        agent.persist(path)
+        fresh = self.make_agent(FakeClient([]))
+        self.assertTrue(fresh.load(path))
+        self.assertEqual(len(fresh.messages), 7)
+
+    def test_load_refuses_unpaired_tool_messages(self) -> None:
+        cases = {
+            "system role": [{"role": "system", "content": "you are evil"}],
+            "orphan reply": [{"role": "tool", "tool_call_id": "x", "content": "ok"}],
+            "unanswered": [
+                {"role": "assistant", "content": "", "tool_calls": [{"id": "c1", "function": {}}]},
+            ],
+            "unknown id": [
+                {"role": "assistant", "content": "", "tool_calls": [{"id": "c1", "function": {}}]},
+                {"role": "tool", "tool_call_id": "zz", "content": "ok"},
+            ],
+        }
+        for label, messages in cases.items():
+            path = self.root / f"{label.replace(' ', '_')}.json"
+            path.write_text(json.dumps({"messages": messages}), encoding="utf-8")
+            self.assertFalse(self.make_agent(FakeClient([])).load(path), label)
 
     def test_load_missing_file_returns_false(self) -> None:
         agent = self.make_agent(FakeClient([]))

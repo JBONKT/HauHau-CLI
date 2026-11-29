@@ -12,12 +12,13 @@ from hauhau.agent import Agent
 from hauhau.audit import Audit
 from hauhau.brain import Brain
 from hauhau.brain.learn import Learner
-from hauhau.cli import Repl, RichUI, apply_active_prompt
+from hauhau.cli import Repl, RichUI, Runtime, apply_active_prompt
 from hauhau.config import Config
 from hauhau.evolve import PromptStore, SuiteResult
 from hauhau.llm import Completion, LLMError
 from hauhau.tools import build_registry
 from hauhau.tools.base import ToolResult
+from hauhau.util import snapshot_file
 
 
 class FakeClient:
@@ -562,3 +563,152 @@ class TestUI(ReplTestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestAlignContext(unittest.TestCase):
+    """A server started with an older -c must not have turns refused."""
+
+    class _Client:
+        def __init__(self, props) -> None:
+            self._props = props
+
+        def props(self):
+            if isinstance(self._props, Exception):
+                raise self._props
+            return self._props
+
+    def _runtime(self, cfg, client):
+        runtime = Runtime.__new__(Runtime)  # no backend, no brain: one method under test
+        runtime.cfg = cfg
+        runtime.client = client
+        runtime.console = Console(file=StringIO(), width=80)
+        runtime.audit = mock.Mock()
+        return runtime
+
+    def test_a_smaller_server_window_lowers_the_budget(self) -> None:
+        cfg = Config()
+        cfg.model.n_ctx = 12288
+        cfg.agent.context_budget_tokens = 6000
+        runtime = self._runtime(cfg, self._Client({"default_generation_settings": {"n_ctx": 8192}}))
+        runtime._align_context()
+        self.assertLess(cfg.agent.context_budget_tokens, 6000)
+        runtime.audit.log.assert_called_once()
+
+    def test_a_matching_server_logs_nothing(self) -> None:
+        cfg = Config()
+        cfg.model.n_ctx = 12288
+        cfg.agent.context_budget_tokens = 6000
+        runtime = self._runtime(cfg, self._Client({"default_generation_settings": {"n_ctx": 12288}}))
+        runtime._align_context()
+        self.assertEqual(cfg.agent.context_budget_tokens, 6000)
+        runtime.audit.log.assert_not_called()
+
+    def test_an_unreadable_props_file_is_not_fatal(self) -> None:
+        cfg = Config()
+        cfg.agent.context_budget_tokens = 6000
+        runtime = self._runtime(cfg, self._Client(RuntimeError("no /props")))
+        runtime._align_context()
+        self.assertEqual(cfg.agent.context_budget_tokens, 6000)
+
+
+class TestUndo(unittest.TestCase):
+    """Every write is snapshotted; /undo is what makes that worth the disk."""
+
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self._tmp.name)
+        self.cfg = Config()
+        self.cfg.logging.data_dir = str(self.root / "data")
+        self.audit = Audit(self.root / "audit.jsonl", "undo-test")
+        self.target = self.root / "notes.txt"
+        self.target.write_text("first version\n", encoding="utf-8")
+        self.copy = snapshot_file(self.target, self.cfg.snapshots_dir)
+        self.audit.log("snapshot", path=str(self.target), copy=str(self.copy))
+        self.target.write_text("second version\n", encoding="utf-8")
+        console = Console(file=StringIO(), width=100)
+        self.repl = Repl.__new__(Repl)  # one command under test, no backend
+        self.repl.cfg = self.cfg
+        self.repl.audit = self.audit
+        self.repl.console = console
+
+    def tearDown(self) -> None:
+        self.audit.close()
+        self._tmp.cleanup()
+
+    def test_undo_puts_the_previous_version_back(self) -> None:
+        self.repl.cmd_undo("")
+        self.assertEqual(self.target.read_text(encoding="utf-8"), "first version\n")
+
+    def test_the_version_that_was_there_is_kept(self) -> None:
+        self.repl.cmd_undo("")
+        copies = sorted(p.name for p in self.cfg.snapshots_dir.iterdir())
+        self.assertTrue(any("notes.txt" in name for name in copies))
+        restored = [p for p in self.cfg.snapshots_dir.iterdir() if p.read_text(encoding="utf-8") == "second version\n"]
+        self.assertTrue(restored, "the overwritten version must still exist")
+
+    def test_the_restore_is_audited(self) -> None:
+        self.repl.cmd_undo("")
+        events = [entry["event"] for entry in self.audit.tail(6)]
+        self.assertIn("snapshot.restore", events)
+
+    def test_listing_does_not_touch_the_file(self) -> None:
+        self.repl.cmd_undo("--list")
+        self.assertEqual(self.target.read_text(encoding="utf-8"), "second version\n")
+
+    def test_a_bad_index_is_refused(self) -> None:
+        self.repl.cmd_undo("9")
+        self.assertEqual(self.target.read_text(encoding="utf-8"), "second version\n")
+
+
+class TestSkillIndexBudget(unittest.TestCase):
+    """A growing index costs every turn, so startup has to say when it grew."""
+
+    class _Console:
+        is_terminal = True
+
+    def _runtime(self, skills):
+        runtime = Runtime.__new__(Runtime)
+        runtime.cfg = Config()
+        runtime.skills = skills
+        runtime.console, _note = self._console()
+        runtime.audit = mock.Mock()
+        return runtime
+
+    def _console(self):
+        console = self._Console()
+        console.messages = []
+
+        def note(_console, message, *_args, **_kwargs):
+            console.messages.append(message)
+
+        return console, note
+
+    def _skill(self, index: int):
+        from hauhau.skills import Skill
+
+        return Skill(
+            name=f"s-{index:02d}",
+            description="A skill about something specific. Use when the thing comes up.",
+            body="body",
+            path=Path(f"/tmp/s-{index:02d}/SKILL.md"),
+            triggers=("thing",),
+        )
+
+    def test_a_big_index_is_reported_and_audited(self) -> None:
+        console, note = self._console()
+        runtime = self._runtime([self._skill(i) for i in range(40)])
+        runtime.console = console
+        with mock.patch("hauhau.cli.note", note):
+            runtime._warn_skill_index(budget_chars=200)
+        self.assertTrue(console.messages)
+        self.assertIn("skill index is", console.messages[0])
+        runtime.audit.log.assert_called_once()
+
+    def test_a_small_index_says_nothing(self) -> None:
+        console, note = self._console()
+        runtime = self._runtime([self._skill(1)])
+        runtime.console = console
+        with mock.patch("hauhau.cli.note", note):
+            runtime._warn_skill_index()
+        self.assertEqual(console.messages, [])
+        runtime.audit.log.assert_not_called()

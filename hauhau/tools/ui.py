@@ -158,7 +158,7 @@ def _run_osascript(script: str, timeout: float) -> tuple[int, str]:
     return 0, out
 
 
-def build(cfg, audit, skills=None) -> list[Tool]:
+def build(cfg, audit, skills=None, confirm=None) -> list[Tool]:
     timeout = cfg.tools.shell_timeout
     # A failure here is usually a dialog the model is trying to click blind. The
     # skill that documents the read-decide-act loop is one call away, so say so
@@ -200,6 +200,24 @@ def build(cfg, audit, skills=None) -> list[Tool]:
             index = integer(args, "index", 0, minimum=0, maximum=999)
         if action == "set":
             value = text(args, "value", required=True)
+        if action in ("press", "set"):
+            from ..policy import needs_confirmation
+
+            reason = needs_confirmation("ui", args, str(cfg.workspace))
+            if reason:
+                # Clicking in a live app is not undoable by a snapshot, so it asks
+                # every time - and a mode with nobody to ask refuses, exactly as
+                # shell and files already do. Skipping the block when confirm was
+                # None made the guard dead code in the default configuration.
+                if confirm is None:
+                    audit.log("ui.denied", action=action, app=app, index=index, why=reason)
+                    return fail(
+                        f"ui {action}: NOT DONE - {reason} needs the user's yes and this "
+                        "session has no prompt to ask. Ask for it in the conversation."
+                    )
+                if not confirm(f"ui {reason}"):
+                    audit.log("ui.refused", action=action, app=app, index=index)
+                    return fail(f"ui {action}: refused by the user")
         audit.log("ui", action=action, app=app, index=index)
         code, out = _run_osascript(_script(action, app, cap, index, value), timeout)
         if code != 0:
@@ -222,10 +240,8 @@ def build(cfg, audit, skills=None) -> list[Tool]:
         Tool(
             name="ui",
             description=(
-                "Read or drive a macOS app's frontmost window via the accessibility tree "
-                "(no screenshots, no coordinates). 'read' lists elements as [index] role "
-                "\"name\" = value; 'press' clicks element index; 'set' types value into it. "
-                "Re-read after each action to verify."
+                "Read or drive the frontmost window of a macOS app through the accessibility "
+                "tree: read|press|set. Re-read after acting to verify."
             ),
             parameters={
                 "type": "object",

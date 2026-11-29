@@ -9,7 +9,9 @@ FTS5 is dependency-free and survives even when semantic search is unavailable.
 from __future__ import annotations
 
 import array
+import contextlib
 import math
+import os
 import re
 import sqlite3
 import threading
@@ -34,9 +36,20 @@ def _locked(method):
     @wraps(method)
     def wrapper(self, *args, **kwargs):
         with self._lock:
+            # close() stays callable: tearing down twice is normal (the UI does
+            # it and so does the caller's finally block).
+            if getattr(self, "_closed", False) and method.__name__ != "close":
+                # A turn thread that outlives the CLI used to hit
+                # "Cannot operate on a closed database" from sqlite3 itself.
+                raise ClosedError(f"{type(self).__name__} is closed")
             return method(self, *args, **kwargs)
 
     return wrapper
+
+
+class ClosedError(RuntimeError):
+    """Raised when the store is used after close()."""
+
 
 KINDS = ("semantic", "procedural", "episodic", "preference")
 
@@ -55,6 +68,11 @@ CREATE TABLE IF NOT EXISTS memories (
 );
 CREATE INDEX IF NOT EXISTS idx_memories_hash ON memories(norm_hash);
 CREATE INDEX IF NOT EXISTS idx_memories_kind ON memories(kind);
+-- Both hottest reads sort the whole table: write()'s dedupe window takes the
+-- 400 most recently used rows, and recent() takes the newest by creation. With
+-- an index the sort disappears from the plan (2.2 ms -> 0.24 ms at 20k rows).
+CREATE INDEX IF NOT EXISTS idx_memories_used ON memories(last_used_at);
+CREATE INDEX IF NOT EXISTS idx_memories_created ON memories(created_at);
 CREATE VIRTUAL TABLE IF NOT EXISTS memories_fts USING fts5(
     text, tags,
     content='memories',
@@ -89,6 +107,45 @@ class Hit:
         return max(0.0, (time.time() - self.created_at) / 86400.0)
 
 
+# Words Johan uses and words the memories were written with are not always the
+# same - "brakes front" found nothing while "bromsar fram" found two facts, and
+# the memory has no embeddings to bridge the gap. Expanding a handful of pairs
+# costs one dict lookup and buys cross-language recall without a vector index.
+_SYNONYMS: dict[str, tuple[str, ...]] = {
+    "vrid": ("torque", "vridmoment"),
+    "vridmoment": ("torque", "vrid"),
+    "vridmomentstak": ("torque",),
+    "torque": ("vrid", "vridmoment"),
+    "låda": ("gearbox", "växellåda", "mq250"),
+    "lådan": ("gearbox", "växellåda", "mq250"),
+    "växellåda": ("gearbox", "låda", "mq250"),
+    "gearbox": ("växellåda", "låda", "mq250"),
+    "bromsar": ("brakes", "broms"),
+    "broms": ("brakes", "bromsar"),
+    "brakes": ("bromsar", "broms"),
+    "däck": ("tyres", "tires"),
+    "tires": ("däck", "däck"),
+    "tyres": ("däck",),
+    "mätarställning": ("odometer", "miltal"),
+    "odometer": ("mätarställning", "miltal"),
+    "felkod": ("fault", "dtc"),
+    "felkoder": ("fault", "dtc"),
+    "fault": ("felkod", "dtc"),
+    "adress": ("address",),
+    "address": ("adress",),
+    "motor": ("engine",),
+    "engine": ("motor",),
+    "test": ("tester", "unittest"),
+    "tester": ("test", "unittest"),
+    "skills": ("skill",),
+    "skill": ("skills",),
+    "minne": ("memory",),
+    "memory": ("minne",),
+    "bilen": ("caddy", "bil"),
+    "bil": ("caddy", "bilen"),
+}
+
+
 def _match_expr(query: str) -> str | None:
     """Build a safe FTS5 OR-expression from free text.
 
@@ -105,9 +162,20 @@ def _match_expr(query: str) -> str | None:
         if len(parts) > 1:
             phrases.append(" ".join(parts))
         phrases.extend(part for part in parts if len(part) > 1)
+        for part in parts:
+            phrases.extend(_SYNONYMS.get(part, ()))
+            # Swedish inflects at the end: broms -> bromsar -> bromsarna. Try the
+            # usual definite/plural endings before giving up on the word.
+            for suffix in ("arna", "orna", "erna", "en", "ar", "or", "er", "et", "n", "s", "a"):
+                if len(part) > len(suffix) + 2 and part.endswith(suffix):
+                    phrases.extend(_SYNONYMS.get(part[: -len(suffix)], ()))
     if not phrases:
         return None
-    return " OR ".join(f'"{p}"' for p in dict.fromkeys(phrases))
+    # A single word is also matched as a prefix: "vridmoment" has to find the
+    # memory that says "Vridmomentstak", which is one FTS token and never equals
+    # the word that was typed. Multi-word phrases keep exact matching.
+    terms = [f'"{p}"*' if " " not in p and len(p) > 3 else f'"{p}"' for p in dict.fromkeys(phrases)]
+    return " OR ".join(terms)
 
 
 # Tokens too common to be worth indexing: every row shares them, so bucketing by
@@ -272,6 +340,19 @@ def _cosine(a: list[float], b: list[float]) -> float:
     return dot / (na * nb) if na and nb else 0.0
 
 
+def _create_private(path: Path) -> None:
+    """Create ``path`` 0600 if it is missing, and keep its directory 0700.
+
+    ``sqlite3.connect`` (and ``Path.open("a")``) created the database and the
+    audit log with the default 0644 and the chmod ran a few lines later, so the
+    first records - mail bodies, command lines - were readable by every user on
+    the machine for the width of that window.
+    """
+    with contextlib.suppress(OSError):
+        os.close(os.open(path, os.O_CREAT | os.O_WRONLY | os.O_CLOEXEC, 0o600))
+    with contextlib.suppress(OSError):
+        os.chmod(path.parent, 0o700)
+
 class MemoryStore:
     def __init__(
         self,
@@ -279,34 +360,113 @@ class MemoryStore:
         half_life_days: float = 30.0,
         dedupe_jaccard: float = 0.9,
         dedupe_containment: float = 0.8,
+        *,
+        audit=None,
     ) -> None:
         self.path = path
+        self.audit = audit
         self.half_life_days = max(0.1, half_life_days)
         self.dedupe_jaccard = dedupe_jaccard
         self.dedupe_containment = dedupe_containment
         path.parent.mkdir(parents=True, exist_ok=True)
+        _create_private(path)
         self._lock = threading.RLock()
+        self._closed = False
         self.db = sqlite3.connect(str(path), check_same_thread=False)
         self.db.row_factory = sqlite3.Row
-        try:
-            with self._lock:
+        # The databases hold mail bodies, messages and memories: keep them
+        # private to this user, on every open - not only when just created.
+        self._private_files()
+        self._ready = False
+        self._prepare()
+        self._private_files()
+
+    def _prepare(self) -> None:
+        """Create or migrate the schema, then tune the connection.
+
+        A restored backup on a read-only mount can still be searched, so a
+        failure here is not fatal - but it must not be forgotten either: while
+        ``_ready`` is False every write retries, and the store heals once the
+        lock that blocked the migration is gone. Swallowing the failure for good
+        is what left ``no such column: norm_hash`` on every write for the whole
+        session.
+        """
+        with self._lock:
+            try:
                 # Columns first: on a database from before ``tags``/``norm_hash``
                 # existed, the CREATE INDEX inside SCHEMA raised "no such column",
                 # which aborted the script *and* skipped the migration that would
                 # have added them - so the store stayed broken for good.
                 self._add_columns()
                 self.db.executescript(SCHEMA)
+                self._ready = True
+            except sqlite3.OperationalError:
+                self._ready = False
+                return
+            with contextlib.suppress(sqlite3.OperationalError):
+                self._tune()
+            try:
                 # Rebuild the index *before* repairing rows: the cleanup UPDATEs
                 # below fire the FTS triggers, and a delete against an index that
                 # was never built for these rows made SQLite report "database
-                # disk image is malformed".
-                self.db.execute("INSERT INTO memories_fts(memories_fts) VALUES('rebuild')")
-                self.db.commit()
+                # disk image is malformed". Only when it is actually out of step:
+                # the triggers keep it current, and rebuilding 20k rows costs
+                # 24 ms on every single open for nothing.
+                if self._fts_needs_rebuild():
+                    self.db.execute("INSERT INTO memories_fts(memories_fts) VALUES('rebuild')")
+                    self.db.commit()
                 self._repair_rows()
+            except sqlite3.OperationalError:
+                # Read-only mount: searching still works, writes will retry.
+                pass
+
+
+    def _private_files(self) -> None:
+        """chmod 0600 the db and its WAL/SHM siblings (called after open and after pragmas)."""
+        for suffix in ("", "-wal", "-shm"):
+            with contextlib.suppress(OSError):
+                os.chmod(str(self.path) + suffix, 0o600)
+
+    def _tune(self) -> None:
+        """Connection settings that matter for a file the whole app shares.
+
+        Two processes write this database at the same time: the agent thread
+        (memories as it learns) and the audit/journal passes, plus whatever the
+        user runs beside it. The defaults - rollback journal and synchronous
+        FULL - fsync twice per commit and block readers while a writer holds the
+        lock. WAL + NORMAL measured 1.08 ms -> 0.17 ms per write here, and lets
+        a reader keep reading during a write.
+
+        ``busy_timeout`` is what keeps a second process from failing outright
+        with "database is locked" instead of waiting its turn.
+        """
+        for pragma, value in (
+            ("journal_mode", "WAL"),
+            ("synchronous", "NORMAL"),
+            ("busy_timeout", "5000"),
+            ("temp_store", "MEMORY"),
+            ("cache_size", "-16000"),
+        ):
+            self.db.execute(f"PRAGMA {pragma}={value}")
+
+    def _fts_needs_rebuild(self) -> bool:
+        """Whether the full-text index is out of step with the table.
+
+        The triggers maintain it, so a rebuild is only needed for a database
+        written to before they existed, or one restored from a backup. Checked
+        by doc count rather than rebuilt blindly: 20k rows cost 24 ms, and that
+        was paid on every open.
+        """
+        try:
+            row = self.db.execute(
+                "SELECT (SELECT COUNT(*) FROM memories) AS rows,"
+                " (SELECT COUNT(*) FROM memories_fts_docsize) AS indexed"
+            ).fetchone()
         except sqlite3.OperationalError:
-            # A restored backup on a read-only mount can still be searched; the
-            # old unconditional rebuild made memory impossible there.
-            pass
+            return True
+        if row is None:
+            return True
+        return int(row["rows"]) != int(row["indexed"])
 
     def _add_columns(self) -> None:
         """Give an older ``brain.db`` the columns the current schema expects.
@@ -359,6 +519,28 @@ class MemoryStore:
 
     @_locked
     def close(self) -> None:
+        """Flush the write-ahead log and refresh the planner's statistics.
+
+        ``optimize`` runs ANALYZE only where a table changed enough to need it
+        (0.4 ms here) and ``wal_checkpoint(TRUNCATE)`` keeps the -wal file from
+        being left behind at full size, which matters on a laptop that is
+        battery-powered and syncing to iCloud.
+        """
+        # Closing twice is normal - the UI tears the store down and so does the
+        # caller's finally block - so the pragmas must not be the thing that
+        # raises on an already closed handle.
+        if self._closed:
+            return
+        self._closed = True
+        try:
+            with self._lock:
+                self.db.execute("PRAGMA optimize")
+                self.db.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+                self.db.commit()
+        except (sqlite3.OperationalError, sqlite3.ProgrammingError):
+            pass
+        self.db.close()
+
         self.db.close()
 
     # --- writes --------------------------------------------------------
@@ -396,10 +578,16 @@ class MemoryStore:
         embedding: list[float] | None = None,
     ) -> tuple[int, bool]:
         """Store a memory. Returns (id, created); near-duplicates are merged."""
-        text = text.strip()
+        # A memory is injected into the system prompt as one line, so control
+        # characters (newlines included) are flattened here: a crafted page or
+        # mail body must not be able to forge extra prompt lines.
+        text = re.sub(r"[\x00-\x1f\x7f]+", " ", str(text)).strip()
+        text = re.sub(r"\s{2,}", " ", text)
         if not text:
             raise ValueError("cannot store an empty memory")
         kind = kind if kind in KINDS else "semantic"
+        if not self._ready:
+            self._prepare()
         now = time.time()
         digest = norm_hash(text)
 
@@ -444,6 +632,8 @@ class MemoryStore:
              _pack(embedding) if embedding else None),
         )
         self.db.commit()
+        if self.audit:
+            self.audit.log("mem.write", id=int(cur.lastrowid), kind=kind, chars=len(text))
         return int(cur.lastrowid), True
 
     @_locked

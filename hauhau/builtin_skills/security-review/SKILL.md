@@ -2,6 +2,7 @@
 name: security-review
 description: Review HauHau's own Python code for security issues - command injection, SQL, path handling, subprocess/AppleScript sinks, secrets. Use when auditing hauhau/ after changes or on request.
 allowed-tools: ["shell", "read_file", "grep", "find"]
+triggers: ["sårbarhet", "injection", "sqli", "säkerhetsgranskning", "security"]
 ---
 
 # security-review

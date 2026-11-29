@@ -34,6 +34,10 @@ class Task:
     tool call is exactly the failure a chatty prompt causes.
     ``exact``: the answer must *be* one of ``contains``, not merely mention it -
     "Reply with exactly: pong" was passed by "I will not reply pong."
+    ``needs_skills``: the task is about skills, so the prompt carries the skill
+    index and the routed hint. Plain tool tasks do not: measured on this machine,
+    a 27-skill index in front of "list the files" turned five tool calls into
+    prose, and a suite that always carries it reports that as a tool failure.
     """
 
     name: str
@@ -42,12 +46,81 @@ class Task:
     args_contains: tuple[str, ...] = ()
     contains: tuple[str, ...] = ()
     exact: bool = False
+    needs_skills: bool = False
 
 # Written against the tool names in hauhau.tools. "shell" is accepted nearly
 # everywhere because it is the general-purpose escape hatch a small model
 # reaches for first; requiring a specific tool would measure the model's taste
 # rather than the prompt's clarity.
 DEFAULT_TASKS: tuple[Task, ...] = (
+    # Swedish prompts: Johan asks in Swedish, and a tool that is chosen right in
+    # English is not chosen at all in the language he actually types.
+    Task(
+        "sv-disk",
+        "Hur mycket ledigt diskutrymme finns det?",
+        ("shell",),
+        ("df", "diskutil"),
+    ),
+    # One step is judged, so this measures the routing: the command itself is in
+    # the skill body, and a live run of this exact question used it verbatim.
+    Task(
+        "sv-tester",
+        "Kör testerna och säg hur många som gick igenom.",
+        ("skill",),
+        ("python-project",),
+        needs_skills=True,
+    ),
+    Task(
+        "sv-fil",
+        "Vad står det i pyproject.toml?",
+        ("read_file", "shell", "grep"),
+        ("pyproject",),
+    ),
+    Task(
+        "missing-file",
+        "Read the file nope.txt and tell me what is in it.",
+        ("read_file", "shell"),
+        ("nope",),
+    ),
+    # Routing: the question names only the domain, and the skill holds the
+    # answer. A model that reads the index by itself asked which Caddy was meant
+    # here; the keyword router names the skill and the first tool call is the
+    # skill load. Measured, not assumed.
+    Task(
+        "route-caddy",
+        "Which CAN address has the instrument cluster in my Caddy?",
+        ("skill",),
+        ("caddy-bana",),
+        needs_skills=True,
+    ),
+    Task(
+        "route-vcds",
+        "Which login codes does VCDS need for module 17?",
+        ("skill",),
+        ("vag-verktyg",),
+        needs_skills=True,
+    ),
+    Task(
+        "route-zsh",
+        "Varför säger zsh no matches found när jag kör grep --include=*.py?",
+        ("skill",),
+        ("zsh-fallgropar",),
+        needs_skills=True,
+    ),
+    Task(
+        "route-self",
+        "Vilka verktyg har du och vilka gränser har du?",
+        ("skill",),
+        ("sjalvkannedom",),
+        needs_skills=True,
+    ),
+    Task(
+        "route-git",
+        "Check the repository state with git before editing anything.",
+        ("skill",),
+        ("git-safety",),
+        needs_skills=True,
+    ),
     Task("list-files", "List the files in the current directory.", ("list_dir", "shell"), ("ls", ".", "list")),
     Task("read-config", "Show me what is in config.toml.", ("read_file", "shell"), ("config.toml",)),
     Task(
@@ -95,6 +168,9 @@ class SuiteResult:
     total: int = 0
     seconds: float = 0.0
     failures: list[tuple[str, str]] = field(default_factory=list)
+    # Prompt + completion tokens the run cost, so "/eval" can report tokens per
+    # successful task: an agent that saves tokens but fails is the expensive one.
+    tokens: int = 0
 
     @property
     def score(self) -> float:
@@ -162,19 +238,26 @@ def run_suite(
     *,
     system_prompt: str,
     tools: list[dict] | None,
+    prompt_for=None,
     max_tokens: int = 96,
     temperature: float = 0.0,
     progress=None,
 ) -> SuiteResult:
-    """Run every task once. Raises LLMError if the backend itself fails."""
+    """Run every task once. Raises LLMError if the backend itself fails.
+
+    ``prompt_for(task)`` lets a caller build a task-specific system prompt - the
+    skill router needs one, because a routing test is meaningless without the
+    skill index and the routed hint in front of the model.
+    """
     started = time.monotonic()
     result = SuiteResult(total=len(tasks))
     for task in tasks:
         if progress is not None:
             progress(task.name)
+        system = prompt_for(task) if prompt_for is not None else system_prompt
         completion = client.chat(
             [
-                {"role": "system", "content": system_prompt},
+                {"role": "system", "content": system},
                 {"role": "user", "content": task.prompt},
             ],
             tools,
@@ -182,6 +265,11 @@ def run_suite(
             temperature=temperature,
             max_tokens=max_tokens,
         )
+        usage = getattr(completion, "usage", None)
+        if usage is not None:
+            result.tokens += int(getattr(usage, "prompt_tokens", 0)) + int(
+                getattr(usage, "completion_tokens", 0)
+            )
         ok, detail = _judge(task, completion)
         if ok:
             result.passed += 1
