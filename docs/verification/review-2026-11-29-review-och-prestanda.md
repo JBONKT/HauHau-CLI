@@ -9,7 +9,7 @@ llama-server med `-c 16384 -ngl -8 -t 4 -fa on -np 1`.
 
 | Kontroll | Resultat |
 | --- | --- |
-| `unittest discover -s tests` | **1004 tester OK** på 32,0 s (var 945 på 63,5 s), inga varningar |
+| `unittest discover -s tests` | **1014 tester OK** på 26,8 s (var 945 på 63,5 s), inga varningar |
 | `ruff check .` | rent |
 | `compileall hauhau` | OK |
 | `scripts/bench.py` | 29/29 mätningar inom budget |
@@ -24,7 +24,10 @@ llama-server med `-c 16384 -ngl -8 -t 4 -fa on -np 1`.
 | `list_dir`, 1000 poster | 11,9 ms (25,4 kall) | **4,0 ms** | en `os.scandir` i stället för tre `stat` per post (3001 → 1 syscall i testet) |
 | `PtyShell.close()` | 2212 ms | **48 ms** | pty:n dränerades aldrig, så skalet blockerades och dödades efter tidsgränsen |
 | `PtyShell.start()` | 435 ms | **124 ms** | `_drain_startup` sov alltid 0,4 s i onödan |
-| Hela testsviten | 63,5 s | **32,0 s** | pty-fixen (~24 s) och att TUI-testerna skriver hela raden i stället för per tecken (~29 s i `test_term`) |
+| Hela testsviten | 63,5 s | **26,8 s** (1014 tester) | pty-fixen (~24 s), att TUI-testerna skriver hela raden i stället för per tecken, och att stopp-nåden går att korta i tester |
+| `test_term` | 42,9 s | **7,8 s** | tangentbufferten, plus att de tre tidsgränstesterna inte längre väntar ut 1,5 s nåd |
+| `brain.stats()` i toolbaren, 5000 minnen | 0,37 ms per rendering | **0,37 ms per 2 s** | siffran delas av header, panel och toolbar och förnyas på timer |
+| `hauhau --version` mot interpretergolvet | 30 ms | **26,8 ms** (`python -c pass`: 22,9 ms) | flaggan är nu 3,9 ms från att vara en tom tolk |
 | Uppstartens hårdvaruprobe | 62 ms | **7 ms** | `probe()` startar bara `llama-server --version` för `--profile` och första auto-tune |
 | `skills.route()`, 300 skills | 31,6 ms | **0,29 ms** | ägarskapet för varje trigger räknas en gång, inte per skill |
 | `_shrink_tool_results`, 400 meddelanden | 28 ms | **3 ms** | totalen räknas en gång och justeras per klipp |
@@ -178,16 +181,55 @@ en frisk ström, proxylös opener), skills-vakterna (symlink, >1 MB, ogiltig UTF
 `read_file`s tak, `/audit verify`, stängda lager, `_closed`-beteendet och
 `parse_written_call`.
 
+## Tredje omgången: de tre sista punkterna
+
+**Toolbaren frågar inte längre databasen per tangent.** `Runtime.memory_count()`
+äger den enda avläsningen; header, sidopanel och promptrad delar den, och den
+förnyas högst var 2:e sekund eller direkt efter en inskickad rad (en tur kan ha
+sparat eller glömt minnen). Före: `brain.stats()` i varje rendering, vilket är
+`GROUP BY` över hela `memories`, en `COUNT(*)` till och en `stat()` på filen —
+0,37 ms vid 5000 minnen, och det höll butikens lås som agenttråden också behöver.
+Ett trasigt `brain.db` ger nu "no memory" i 2 s i stället för en exceptionstorm.
+
+**Tidsgränsens nåd går att korta.** `STOP_GRACE` (1,5 s), `RESEND_GRACE` och
+`MARKER_GRACE` (1,0 s) är modulkonstanter i `hauhau/term.py`. Produktionen har
+kvar 1,5 s — en riktig ^C på en lastad maskin behöver den, och ett skal som
+kastas för tidigt kostar användaren alla exports — men de tre tidsgränstesterna
+patchar dem till 0,05–0,1 s. `test_term` gick från 13,0 s till 7,8 s. En av de
+nya testerna låser standardvärdena så att ingen sänker dem för testfart.
+
+**`--version` läser inte `pyproject.toml`, och det är mätt.** Förslaget var att
+hämta versionen ur filen i stället för att importera paketet. Mätt över 7 körningar:
+`python -c pass` 22,9 ms, `from hauhau import __version__` 23,3 ms, `tomllib` +
+filen 28,4 ms, regex på filen 26,9 ms. Att läsa filen är alltså **5 ms långsammare**
+än att importera det tre rader långa paketet, så vägen ligger kvar. Flaggan svarar
+på 26,8 ms mot ett interpretergolv på 22,9 ms — det finns inget kvar att tjäna.
+I stället vaktas den: `tests/test_cli.py::TestVersionFlag` kör flaggan på riktigt,
+kräver exakt utskrift, exit 0, att `-V` ger samma svar, att `-X importtime` inte
+nämner `prompt_toolkit`, `rich`, `urllib.request` eller `hauhau.cli`, och att
+`pyproject.toml`s version är paketets. Budgeten för `startup.version` skärptes
+från 1500 ms till 300 ms, så en regression som drar in TUI-stacken (~200 ms) fälls.
+
+**Nya tester (10, sviten 1004 → 1014).** `TestMemoryCountCache` (5): 30
+toolbar-renderingar ger en enda fråga, header/panel/toolbar delar samma läsning,
+förnyelse efter 2 s, ett kastande `brain.stats()` cachas som "no memory", och en
+inskickad rad nollställer timern. `TestVersionFlag` (4): exakt utskrift, `-V` lika
+med `--version`, ingen TUI-import enligt `-X importtime`, `pyproject`-versionen
+lika med paketets. `test_term` (1): standardnåden är 1,5 s. Alla är
+mutationstestade: den gamla toolbaren, en `from .cli import main` före flaggan och
+en bumpad `pyproject`-version fäller dem.
+
 ## Kvar att göra (prioriterat, ofarligt)
 
-1. **Memoiseringen kan gå längre:** `brain.stats()` (0,023 ms) och
-   `registry.describe()` anropas i header/toolbar per rendering.
-2. **TUI-testerna har fortfarande en kostnad per tangent** där de trycker
-   specialtangenter (`enter`, `tab`, `ctrl+y`): ~40 ms styck. Att sätta hela raden
-   och trycka en gång är redan gjort för kommandon.
+1. **`registry.describe()` i headern** går samma väg som minnesräknaren nu gjorde;
+   det är nästa aggregation som ligger i renderingsvägen.
+2. **Textuals headless-cykel kostar ~64 ms per `pilot.press`** (en tom
+   `pilot.pause()` kostar 22 ms). Det går inte att slå ihop anrop — ingen test
+   trycker två specialtangenter i rad — så kvar är app-monteringen (~150 ms × 30
+   i `test_dashboard`). En delad app per testklass skulle spara ~4 s men kosta
+   isolering; inte gjort.
 3. **`probe()` för `--profile`** startar fortfarande två subprocesser; det är
-   meningen (den ska visa versionen), men `hauhau --version` kunde svara ännu
-   tidigare om `pyproject`-versionen lästes utan att importera paketet.
+   meningen (den ska visa versionen).
 
 ## Noteringar om modellen (inte kodfel)
 

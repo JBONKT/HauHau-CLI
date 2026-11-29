@@ -57,7 +57,11 @@ BUDGETS: dict[str, float] = {
     "config.load": 5.0,
     "config.dumps": 3.0,
     "startup.import": 600.0,
-    "startup.version": 1500.0,
+    # The flag measured 23.1 ms on this machine, within 0.2 ms of bare
+    # ``python -c pass`` (22.9 ms), so the interpreter *is* the cost. Budget
+    # leaves room for a slow machine but not for importing the TUI stack,
+    # which would add roughly 200 ms.
+    "startup.version": 300.0,
 }
 
 

@@ -78,6 +78,14 @@ BEL = b"\x07"
 END_PRINTF = "printf '\\n\\033]1337;hau\\007%s\\007%s\\007' $? \"$PWD\"\n"
 
 DEFAULT_TIMEOUT = 120.0
+# How long the shell gets back from a stop before it is thrown away and
+# replaced. Long enough for a slow ^C, and the reason an interrupted block
+# takes ~1.5 s to return; tests lower it rather than wait.
+STOP_GRACE = 1.5
+# Second chance after ^C ate the end marker, then the wait for the other half
+# of a marker split across two reads.
+RESEND_GRACE = 1.0
+MARKER_GRACE = 1.0
 MAX_BLOCKS = 200
 MAX_LINES = 4000
 FLUSH_SECONDS = 0.12
@@ -486,11 +494,11 @@ class PtyShell:
                 if stopped_at is None:
                     if (interrupted is not None and interrupted()) or self._stop_requested:
                         block.interrupted = True
-                        stopped_at = now + 1.5
+                        stopped_at = now + STOP_GRACE
                         self._signal_interrupt()
                     elif now >= deadline:
                         block.timed_out = True
-                        stopped_at = now + 1.5
+                        stopped_at = now + STOP_GRACE
                         self._signal_interrupt()
                 elif now >= stopped_at:
                     if not resent:
@@ -499,7 +507,7 @@ class PtyShell:
                         # the shell away: its exports, aliases and background
                         # jobs are worth more than a restarted shell.
                         resent = True
-                        stopped_at = now + 1.0
+                        stopped_at = now + RESEND_GRACE
                         with contextlib.suppress(ShellDied):
                             self._write(END_PRINTF.encode())
                         continue
@@ -532,7 +540,7 @@ class PtyShell:
                         feed(head.decode("utf-8", "replace"), final=True)
                         buffer = MARK + tail
                         if marker_until is None:
-                            marker_until = time.monotonic() + 1.0
+                            marker_until = time.monotonic() + MARKER_GRACE
                         elif time.monotonic() >= marker_until:
                             block.exit_code, new_cwd = self._parse_marker(tail)
                             if new_cwd:

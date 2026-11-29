@@ -189,8 +189,9 @@ class TestPtyShellProtocol(unittest.TestCase):
         shell = ScriptedShell([])
         shell._readable = False
         started = time.monotonic()
-        block = shell.run("sleep 30", timeout=0.05)
-        self.assertLess(time.monotonic() - started, 4.0)
+        with mock.patch.object(T, "STOP_GRACE", 0.05), mock.patch.object(T, "RESEND_GRACE", 0.05):
+            block = shell.run("sleep 30", timeout=0.05)
+        self.assertLess(time.monotonic() - started, 1.0)
         self.assertTrue(block.timed_out)
         self.assertGreaterEqual(shell.interrupts, 1)
 
@@ -308,6 +309,14 @@ class TestTermUI(unittest.TestCase):
         self.assertTrue(T.available())
         self.assertTrue(T.supported())
 
+    def test_the_stop_grace_stays_at_a_second_and_a_half(self) -> None:
+        # The tests below lower this to run in milliseconds. Production keeps
+        # the long grace: a real ^C on a loaded machine needs it, and a shell
+        # thrown away too early costs the user every export in the session.
+        self.assertEqual(T.STOP_GRACE, 1.5)
+        self.assertEqual(T.RESEND_GRACE, 1.0)
+        self.assertEqual(T.MARKER_GRACE, 1.0)
+
 
 @unittest.skipUnless(shutil.which("zsh"), "zsh is not installed")
 class TestRealShell(unittest.TestCase):
@@ -353,9 +362,10 @@ class TestRealShell(unittest.TestCase):
 
     def test_a_runaway_command_is_interrupted_by_the_timeout(self) -> None:
         started = time.monotonic()
-        block = self.shell.run("sleep 30", timeout=0.4)
+        with mock.patch.object(T, "STOP_GRACE", 0.1), mock.patch.object(T, "RESEND_GRACE", 0.1):
+            block = self.shell.run("sleep 30", timeout=0.4)
         self.assertTrue(block.timed_out)
-        self.assertLess(time.monotonic() - started, 10.0)
+        self.assertLess(time.monotonic() - started, 3.0)
         # The shell survives its interrupted command.
         self.assertEqual(self.shell.run("echo kvar").exit_code, 0)
 
@@ -364,7 +374,8 @@ class TestRealShell(unittest.TestCase):
         # marker: the shell was restarted and lost every export. Asking for the
         # marker again keeps the session.
         self.shell.run("export HAU_PROBE=kept")
-        block = self.shell.run("sleep 30", timeout=0.4)
+        with mock.patch.object(T, "STOP_GRACE", 0.1), mock.patch.object(T, "RESEND_GRACE", 0.1):
+            block = self.shell.run("sleep 30", timeout=0.4)
         self.assertTrue(block.timed_out)
         self.assertEqual(self.shell.run("echo $HAU_PROBE").output, ["kept"])
 

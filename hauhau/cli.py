@@ -1406,8 +1406,8 @@ class Runtime:
         self.agent = None
         self.learner = None
         self.repl = None
-        self._panel_cache: dict[str, Any] = {"at": 0.0, "memories": "-", "journal": "-"}
-        self._memory_cache: dict[str, Any] = {"at": 0.0, "text": ""}
+        self._panel_cache: dict[str, Any] = {"at": 0.0, "journal": "-"}
+        self._memory_cache: dict[str, Any] = {"at": 0.0, "total": None}
 
     def _align_context(self) -> None:
         """Make the conversation budget fit the server that actually answers.
@@ -1596,7 +1596,13 @@ class Runtime:
         """One entered line: either a slash command or a chat turn."""
         if text.startswith("/"):
             self._run_command(text)
-            return
+        else:
+            self._chat(text)
+        # A command or a turn may have stored or forgotten memories, so the next
+        # frame re-reads the aggregate instead of waiting out the 2 s timer.
+        self._memory_cache["at"] = 0.0
+
+    def _chat(self, text: str) -> None:
         try:
             self.agent.run_turn(text)
             self.ui.newline()
@@ -1621,20 +1627,16 @@ class Runtime:
             error_panel(self.console, f"{command} failed: {exc}")
 
     def dashboard_stats(self) -> dict:
-        """Side-panel values for the dashboard, two aggregates cached for 2 s."""
+        """Side-panel values for the dashboard; the journal total is on a timer."""
         now = time.monotonic()
         if now - self._panel_cache["at"] > 2.0:
             self._panel_cache["at"] = now
-            if self.brain is not None:
-                try:
-                    self._panel_cache["memories"] = f"{self.brain.stats()['total']} mem"
-                except Exception:
-                    self._panel_cache["memories"] = "-"
             if self.journal is not None:
                 try:
                     self._panel_cache["journal"] = f"{self.journal.stats()['total']} events"
                 except Exception:
                     self._panel_cache["journal"] = "-"
+        total = self.memory_count()
         active = self.prompts.active_number()
         return {
             "name": self.cfg.agent.name,
@@ -1645,22 +1647,35 @@ class Runtime:
             "ctx": self.ctx_label(),
             "threads": f"{self.cfg.model.n_threads}t",
             "prompt": f"v{active}" if active else "config",
-            "memories": self._panel_cache["memories"],
+            "memories": f"{total} mem" if total is not None else "-",
             "journal": self._panel_cache["journal"],
             "tuner": "managed" if self.cfg.model.manage_server else "external",
             "session": self.session_path.stem[:16],
             "workspace": str(self.cfg.workspace),
         }
 
-    def screen_stats(self) -> dict:
-        """Header values for the fixed frame; the memory count is on a timer."""
+    def memory_count(self) -> int | None:
+        """Stored memory count, refreshed at most every 2 s.
+
+        Every surface that draws a frame (prompt toolbar, fixed header, side
+        panel) asks on each keystroke, so the aggregate is served from a timer
+        instead of one query per redraw. ``None`` means "no brain, or the
+        lookup failed", which the callers render as an empty or zero count.
+        """
+        if self.brain is None:
+            return None
         now = time.monotonic()
-        if self.brain is not None and now - self._memory_cache["at"] > 2.0:
+        if now - self._memory_cache["at"] > 2.0:
             self._memory_cache["at"] = now
             try:
-                self._memory_cache["text"] = f"{self.brain.stats()['total']} mem"
-            except Exception:
-                self._memory_cache["text"] = ""
+                self._memory_cache["total"] = self.brain.stats()["total"]
+            except Exception:  # a broken brain.db must not break the frame
+                self._memory_cache["total"] = None
+        return self._memory_cache["total"]
+
+    def screen_stats(self) -> dict:
+        """Header values for the fixed frame; the memory count is on a timer."""
+        total = self.memory_count()
         return {
             "name": self.cfg.agent.name,
             "model": display_name(
@@ -1670,7 +1685,7 @@ class Runtime:
             "threads": f"{self.cfg.model.n_threads}t",
             "ram": f"{self.profile.ram_gb:g} GB",
             "workspace": short_name(str(self.cfg.workspace), width=16),
-            "memories": self._memory_cache["text"],
+            "memories": f"{total} mem" if total is not None else "",
             "state": "thinking…" if self.ui.busy else "ready",
         }
 
@@ -1680,15 +1695,9 @@ class Runtime:
 
     def toolbar(self) -> str:
         active = self.prompts.active_number()
-        counts = None
-        if self.brain is not None:
-            try:
-                counts = self.brain.stats()["total"]
-            except Exception:  # a broken brain.db must not break the prompt line
-                counts = 0
         return toolbar_text(
             ctx=self.cfg.model.n_ctx,
-            memories=counts or 0,
+            memories=self.memory_count() or 0,
             ram=self.profile.ram_gb,
             shell_mode="confirm" if self.cfg.tools.shell_confirm else "auto",
             prompt=f"v{active}" if active else "",

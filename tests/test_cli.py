@@ -1,6 +1,10 @@
 from __future__ import annotations
 
+import subprocess
+import sys
 import tempfile
+import time
+import tomllib
 import unittest
 from io import StringIO
 from pathlib import Path
@@ -559,6 +563,136 @@ class TestUI(ReplTestCase):
         self.assertIn("shell", output)
         self.assertIn("file.txt", output)
         self.assertIn("boom", output)
+
+
+class TestMemoryCountCache(unittest.TestCase):
+    """The toolbar redraws on every keystroke, so its memory total is on a timer.
+
+    Regression: ``toolbar()`` used to call ``brain.stats()`` per frame, which is
+    a SQLite aggregate inside every keystroke of the prompt.
+    """
+
+    class _Brain:
+        def __init__(self, total: int = 7) -> None:
+            self.total = total
+            self.queries = 0
+
+        def stats(self) -> dict:
+            self.queries += 1
+            return {"total": self.total, "embeddings_enabled": True}
+
+    def _runtime(self) -> Runtime:
+        runtime = Runtime.__new__(Runtime)
+        runtime.cfg = Config()
+        runtime.brain = self._Brain()
+        runtime.profile = mock.Mock(ram_gb=8.0)
+        runtime.prompts = mock.Mock()
+        runtime.prompts.active_number.return_value = None
+        runtime.ui = mock.Mock(busy=False)
+        runtime._memory_cache = {"at": 0.0, "total": None}
+        return runtime
+
+    def test_redrawing_the_toolbar_does_not_query_per_frame(self) -> None:
+        runtime = self._runtime()
+        for _ in range(30):
+            self.assertIn("7 mem", runtime.toolbar())
+        self.assertEqual(runtime.brain.queries, 1)
+
+    def test_the_header_and_the_panel_share_the_same_reading(self) -> None:
+        runtime = self._runtime()
+        runtime.screen_stats()
+        runtime.toolbar()
+        runtime.memory_count()
+        self.assertEqual(runtime.brain.queries, 1)
+
+    def test_the_total_is_refreshed_after_the_two_second_window(self) -> None:
+        runtime = self._runtime()
+        start = time.monotonic()
+        runtime.memory_count()
+        runtime.brain.total = 9
+        with mock.patch("time.monotonic", return_value=start + 2.5):
+            self.assertEqual(runtime.memory_count(), 9)
+        self.assertEqual(runtime.brain.queries, 2)
+
+    def test_a_failing_brain_is_cached_too(self) -> None:
+        # A closed brain.db raises; retrying per keystroke would turn the prompt
+        # into an exception storm instead of a blank field.
+        runtime = self._runtime()
+
+        def boom() -> dict:
+            runtime.brain.queries += 1
+            raise RuntimeError("closed")
+
+        runtime.brain.stats = boom
+        self.assertIsNone(runtime.memory_count())
+        self.assertIsNone(runtime.memory_count())
+        self.assertEqual(runtime.brain.queries, 1)
+        self.assertIn("no memory", runtime.toolbar())
+
+    def test_a_submitted_line_refreshes_the_count_at_once(self) -> None:
+        runtime = self._runtime()
+        runtime.repl = mock.Mock()
+        runtime.memory_count()
+        runtime.submit("/remember disk is tight")
+        self.assertEqual(runtime._memory_cache["at"], 0.0)
+        runtime.brain.total = 8
+        self.assertEqual(runtime.memory_count(), 8)
+
+
+class TestVersionFlag(unittest.TestCase):
+    """``hauhau --version`` is the fastest path in the program; keep it that way.
+
+    Measured floor is the interpreter itself (``python -c pass`` ~23 ms), and
+    the flag already lands within 0.2 ms of it. Reading the version out of
+    pyproject.toml instead of importing the package was tried and timed, and it
+    is *slower* (28 ms) because it parses TOML on every call, so the import of
+    the three-line package stays.
+    """
+
+    def run_module(self, *args: str) -> subprocess.CompletedProcess[str]:
+        root = Path(__file__).resolve().parents[1]
+        return subprocess.run(
+            [sys.executable, "-m", "hauhau", *args],
+            capture_output=True,
+            text=True,
+            cwd=root,
+            check=False,
+        )
+
+    def test_flag_prints_the_package_version_and_exits_clean(self) -> None:
+        from hauhau import __version__
+
+        result = self.run_module("--version")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.strip(), f"hauhau {__version__}")
+
+    def test_short_flag_matches_the_long_one(self) -> None:
+        self.assertEqual(self.run_module("-V").stdout, self.run_module("--version").stdout)
+
+    def test_flag_does_not_import_the_tui_stack(self) -> None:
+        # -X importtime lists every module the run imports. Reaching the flag
+        # only needs the package's __init__, so anything from the TUI, the HTTP
+        # client or the tool registry showing up here is a startup regression.
+        root = Path(__file__).resolve().parents[1]
+        result = subprocess.run(
+            [sys.executable, "-X", "importtime", "-m", "hauhau", "--version"],
+            capture_output=True,
+            text=True,
+            cwd=root,
+            check=False,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        for module in ("prompt_toolkit", "rich", "urllib.request", "hauhau.cli"):
+            self.assertNotIn(f" {module}", result.stderr, f"--version imported {module}")
+
+    def test_pyproject_version_matches_the_package(self) -> None:
+        # Two files carry the version; a release that bumps one only is a bug
+        # the flag cannot reveal on its own.
+        from hauhau import __version__
+
+        root = Path(__file__).resolve().parents[1]
+        project = tomllib.loads((root / "pyproject.toml").read_text())
+        self.assertEqual(project["project"]["version"], __version__)
 
 
 if __name__ == "__main__":
