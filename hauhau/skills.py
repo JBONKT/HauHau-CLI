@@ -25,12 +25,24 @@ DESCRIPTION_CHARS = 180
 # The resident index is a routing hint, not a manual: a long description reads
 # like an answer to a small model, which then skips the tool call that would have
 # produced the fact.
-TRIGGER_CHARS = 110
+TRIGGER_CHARS = 130
 MAX_LISTED = 40
 
 # The sentence a description ends with - "Use when …" - is the routing cue the
 # index exists for, so a clip keeps it and shortens the front instead.
 _TRIGGER_MARKERS = ("use ", "använd ")
+
+
+def _clip_words(text: str, limit: int) -> str:
+    """``text`` cut to ``limit`` characters at a word boundary, no ellipsis."""
+    text = text.rstrip(" ,;-")
+    if len(text) <= limit:
+        return text
+    cut = text[:limit].rstrip(" ,;-")
+    space = cut.rfind(" ")
+    if space > 0 and len(cut) - space <= 12:
+        cut = cut[:space].rstrip(" ,;-")
+    return cut or text[:limit]
 
 
 def _trigger_clause(line: str) -> str:
@@ -72,10 +84,12 @@ class Skill:
         if len(line) <= width:
             return line
         cue = _trigger_clause(line)
-        if cue and len(cue) + 2 < width:
-            head = line[: width - len(cue) - 2].rstrip(" ,;-")
+        head_room = 30  # the line has to say what the skill is about, too
+        if cue and head_room + len(cue) >= width * 0.6:
+            cue = _clip_words(cue, width - head_room)
+            head = _clip_words(line[: width - len(cue) - 2], width - len(cue) - 2)
             return f"{head}… {cue}"
-        return line[: width - 1].rstrip() + "…"
+        return _clip_words(line, width - 1) + "…"
 
 
 def _scalar(value: str) -> str:

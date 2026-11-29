@@ -11,6 +11,7 @@ from hauhau.audit import Audit
 from hauhau.config import Config
 from hauhau.skills import (
     MAX_LISTED,
+    TRIGGER_CHARS,
     Skill,
     builtin_dir,
     discover,
@@ -405,6 +406,22 @@ class TestPromptBlock(unittest.TestCase):
         self.assertEqual(len(line), 1)
         self.assertLess(len(line[0]), 200)
         self.assertTrue(line[0].endswith("…"))
+
+    def test_a_clipped_description_keeps_its_routing_cue(self) -> None:
+        # The trailing "Use when …" sentence is what the prompt tells the model to
+        # route on, and clipping from the end always cut it off.
+        description = "word " * 40 + "Sentence. Use when the user asks for a review of the package."
+        skill = Skill("a", description, "body", Path("/x/a/SKILL.md"))
+        line = next(ln for ln in prompt_block([skill]).splitlines() if ln.startswith("- a:"))
+        self.assertIn("Use when the user asks for a review", line)
+        self.assertIn("…", line)
+        self.assertLessEqual(len(line), TRIGGER_CHARS + 5, "the cue must not blow the budget")
+
+    def test_a_clipped_description_does_not_end_mid_word(self) -> None:
+        skill = Skill("a", "Alphabetisation " * 30, "body", Path("/x/a/SKILL.md"))
+        line = next(ln for ln in prompt_block([skill]).splitlines() if ln.startswith("- a:"))
+        head = line.removesuffix("…").split(": ", 1)[1]
+        self.assertTrue(head.endswith("Alphabetisation"), head)
 
     def test_the_list_is_capped(self) -> None:
         skills = [

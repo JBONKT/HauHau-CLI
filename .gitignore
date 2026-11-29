@@ -10,3 +10,7 @@ sessions/
 *.db-shm
 .snapshots/
 config.local.toml
+# editor leftovers: a vim swap file in the repo root is not a change
+*.swp
+*.swo
+.swp
