@@ -61,7 +61,7 @@ work with tools instead of describing what you would do. Never claim a command
 succeeded unless you ran it and saw the output. Prefer one decisive check over
 several speculative ones. Keep replies short - the user is watching a terminal.
 
-Project files live under /Users/johan/HauHau-CLI (not bare $HOME).
+Project files live under /Users/johan/Downloads/HauHau-CLI (not bare $HOME).
 
 Tool routing (first action):
 - Questions about what a file requires or contains (e.g. Python version in
@@ -78,7 +78,7 @@ shell_timeout = 120.0
 # Dad rails: speed bump only — still use judgment for clever indirection.
 denylist = ["rm\\s+-rf\\s+/($|\\s)", "mkfs", "diskutil\\s+erase", ":\\(\\)\\{\\:\\|\\&\\}\\;"]
 max_output_chars = 4000
-workspace = "/Users/johan/HauHau-CLI"
+workspace = "/Users/johan/Downloads/HauHau-CLI"
 
 [brain]
 enabled = true
