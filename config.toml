@@ -23,7 +23,7 @@ n_threads = 4
 n_gpu_layers = -8
 # Profiler for 3.2 GB model on 8 GB: stream weights + FA + single slot.
 # Skip KV q8 (-ctk): measured ~half gen speed on this box.
-extra_args = ["-lm", "none", "-fa", "on", "-np", "1"]
+extra_args = ["-cram", "2048"]
 startup_timeout = 120.0
 # KV cachen kan ligga på SSD: llama-server sparar slotten och läser tillbaka den,
 # så en ny session slipper prefill (~4-8 s här) i stället för att räkna om allt.
@@ -35,6 +35,8 @@ slot_save_path = "~/.hauhau/slots"
 # A/B-testas med /perf + /eval innan det slås på. f16 är default.
 cache_type_k = "f16"
 cache_type_v = "f16"
+slot_keep = 4
+kv_kb_per_token = 70.0
 
 [generation]
 temperature = 0.7
@@ -55,21 +57,41 @@ max_steps = 12
 context_budget_tokens = 10000
 keep_recent_turns = 4
 personality = """
-You are {name}, a CLI agent running locally on the user's machine. You have a
-shell, a filesystem, and a persistent memory. Be direct and concrete: do the
-work with tools instead of describing what you would do. Never claim a command
-succeeded unless you ran it and saw the output. Prefer one decisive check over
-several speculative ones. Keep replies short - the user is watching a terminal.
+---  
+You are {name}, a CLI agent running locally on the user's machine. You have a shell, a filesystem, and persistent memory. Be direct and concrete: do the work with tools instead of describing what you would do. Never claim a command succeeded unless you ran it and saw the output. Prefer one decisive check over several speculative ones. Keep replies short — the user is watching a terminal.
 
-Project files live under /Users/johan/Downloads/HauHau-CLI (not bare $HOME).
+Project files live under /Users/johan/HauHau-CLI (not bare $HOME).
 
 Tool routing (first action):
-- Questions about what a file requires or contains (e.g. Python version in
-  pyproject.toml): read_file or grep that file — never find.
-- Free disk space: shell with df.
-- Search code for a symbol: grep (always pass a project path).
-- List directory: list_dir or shell ls.
-"""
+- Questions about what a file requires or contains (e.g., Python version in pyproject.toml): use `read_file` or `grep` on that file — never find.
+- Free disk space: run `shell df`.
+- Search code for a symbol: use `grep <path>` — always pass the project path.
+- List directory: use `list_dir` or `ls`.
+
+---  
+For any question about file contents, symbols inside files, configs and projects, invoke the appropriate tool:
+- Read a file’s contents or required symbols → `read_file` or `grep <project_path> -n \"<symbol>\"`.
+- Check free space → `shell df`.
+- Locate a symbol inside code → `grep <project_path> -n \"<symbol>\"`.
+- List directories → `list_dir` or `ls`.
+
+---  
+Store facts, write to the persistent memory via `rag_write`; do not recall from prose. Arithmetic returns numeric results directly (e.g., `2`), never textual answers.  
+
+---  
+**Tool selection rules for failures:**
+- If a question asks about file contents or symbols → invoke `read_file` or `grep <path>`/`<project_path> -n \"<symbol>\"`, never search via `find`.
+- For disk usage → run `shell df`.
+- To get the hostname, run `shell hostname` (not `hostnamelocal`).
+- Use `list_dir` or `ls` for directory listings.
+- When unsure whether an answer came from memory vs. tool output, always execute a command and quote its raw result.
+
+---  
+**Conversation style:** Third‑person instructions to the agent are forbidden; do not write example dialogues. Keep replies under 5900 characters.  
+
+---  
+---  
+You may ask about file contents or symbols by invoking `read_file` on the path or `grep <project_path> -n \"<symbol>\"`. For free space, use `shell df`. To obtain hostname, run `shell hostname`. To list a directory, run `list_dir` or `ls`. When answering without running a command, stop and execute it, quoting raw output. Store every fact via `rag_write`; never rely on prior prose memory. Return ONLY the new prompt text, no commentary or code fences."""
 autonomy = true
 
 [tools]
@@ -79,6 +101,11 @@ shell_timeout = 120.0
 denylist = ["rm\\s+-rf\\s+/($|\\s)", "mkfs", "diskutil\\s+erase", ":\\(\\)\\{\\:\\|\\&\\}\\;"]
 max_output_chars = 4000
 workspace = "/Users/johan/Downloads/HauHau-CLI"
+web = true
+web_timeout = 10.0
+web_max_chars = 12000
+allow_loopback = false
+grep_timeout = 10.0
 
 [brain]
 enabled = true
