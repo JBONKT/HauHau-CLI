@@ -86,7 +86,9 @@ COMMAND_GROUPS: list[tuple[str, list[tuple[str, str]]]] = [
             ("/prune", "forget stale memories that were never reused"),
             ("/remember", "store a fact yourself"),
             ("/forget", "delete a memory by id"),
-            ("/learn", "distil this session into long-term memory"),
+            ("/learn", "distil this session, or pause / resume / reset learning"),
+            ("/review", "the last Ralph review of a failed step"),
+            ("/policy", "what this session decided to try next"),
         ],
     ),
     (
@@ -135,7 +137,14 @@ COMMAND_USAGE: dict[str, str] = {
     ),
     "/remember": "/remember <text> store a fact by hand, deduplicated like any other",
     "/forget": "/forget <id>     delete one memory by id (see /mem for ids)",
-    "/learn": "/learn           distil this session into memory now (also runs on exit)",
+    "/learn": (
+        "/learn           distil this session into memory now (also runs on exit)\n"
+        "/learn pause     stop session learning\n"
+        "/learn resume    turn it back on\n"
+        "/learn reset     clear this session's policy and typing patterns"
+    ),
+    "/review": "/review          the last Ralph review line from a failed step",
+    "/policy": "/policy          recent policy changes in this session",
     "/eval": "/eval            run the behavioural suite; about a second per task",
     "/tune": (
         "/tune            try a few values, keep only a faster one\n"

@@ -21,6 +21,8 @@ from pathlib import Path
 from typing import Any
 
 from .llm import Completion, LlamaClient, LLMError, ToolCall, Usage
+from .ralph.rules import RALPH_RULES
+from .ralph.session import RalphSession
 from .skills import route_hint
 from .tools import Registry, ToolResult, fail
 from .util import estimate_messages_tokens, estimate_tokens
@@ -393,6 +395,11 @@ class Agent:
         self._skills_block = ""
         self._skills_key: tuple[int, str] | None = None
         self._turns = 0
+        try:
+            data_dir = self.cfg.data_dir
+        except Exception:
+            data_dir = None
+        self.ralph = RalphSession(data_dir)
 
     # --- prompt --------------------------------------------------------
     def _prompt_slots(self, query: str = "") -> list[tuple[str, str]]:
@@ -416,6 +423,7 @@ class Agent:
                 "and keep final answers to a few lines unless asked for detail.",
             )
         )
+        parts.append(("ralph", RALPH_RULES))
         if getattr(a, "autonomy", True):
             parts.append(("autonomy", AUTONOMY_RULES))
             if is_continue_cue(query):
@@ -556,9 +564,19 @@ class Agent:
         self._turn_usage = Usage()
         started = time.monotonic()
         self.ui.turn_start()
+        self.ralph.begin_turn()
+        self.ralph.observe_input(user_text)
+        completed = False
         try:
-            return self._run_steps(user_text)
+            text = self._run_steps(user_text)
+            completed = True
+            return text
         finally:
+            self.ralph.finish_turn(
+                accepted=completed and not self._tool_failed,
+                acted=self._tool_ran,
+                task=user_text,
+            )
             self.ui.turn_end(self._turn_usage, time.monotonic() - started)
 
     def _run_steps(self, user_text: str) -> str:
@@ -815,12 +833,35 @@ class Agent:
             return fail(f"{call.name} returned {type(result).__name__}, not a ToolResult")
         return result
 
+    def _remember_failure(self, tool: str, kind: str, note: str) -> None:
+        """One procedural memory per new failure class, unless learning is paused."""
+        if self.ralph.paused or self.brain is None or not getattr(self.cfg.brain, "enabled", False):
+            return
+        if not hasattr(self.brain, "remember"):
+            return
+        try:
+            self.brain.remember(
+                "procedural",
+                f"{tool} failed ({kind}). {note}"[:240],
+                tags="ralph,error",
+                importance=0.4,
+            )
+        except Exception:
+            return
+
     def _append_tool_result(self, call, result: ToolResult) -> None:
         if result.ok:
             self._tool_ran = True
         if not result.ok:
             self._tool_failed = True
-            self._failed_calls.setdefault(self._call_key(call), result.content)
+            key = self._call_key(call)
+            self._failed_calls.setdefault(key, result.content)
+            verdict = self.ralph.review_failure(call.name, result.content, key[1])
+            if verdict.note and verdict.note not in result.content:
+                result.content = f"{result.content}\n{verdict.note}"
+            self.ui.status(verdict.note)
+            if verdict.attempts == 1:
+                self._remember_failure(call.name, verdict.kind, verdict.note)
         self.messages.append(
             {
                 "role": "tool",

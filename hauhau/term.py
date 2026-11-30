@@ -773,10 +773,7 @@ def _build_suggester(recent: Callable[[], list[str]]):
             text = value.strip()
             if not text:
                 return None
-            for previous in recent():
-                if previous.startswith(value) and len(previous) > len(value):
-                    return previous
-            quick = suggest_mod.complete_command(value) or suggest_mod.continue_task(value)
+            quick = suggest_mod.quick(value, recent())
             if quick is not None and quick.text and quick.text != value:
                 return quick.text
             return None

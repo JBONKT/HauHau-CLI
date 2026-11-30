@@ -149,6 +149,8 @@ class Repl:
             "/remember": self.cmd_remember,
             "/forget": self.cmd_forget,
             "/learn": self.cmd_learn,
+            "/review": self.cmd_review,
+            "/policy": self.cmd_policy,
             "/sync": self.cmd_sync,
             "/journal": self.cmd_journal,
             "/brief": self.cmd_brief,
@@ -179,7 +181,7 @@ class Repl:
 
     def cmd_version(self, _arg: str) -> None:
         """Package version (same string as ``hauhau --version``)."""
-        note(self.console, f"hauhau {__version__}")
+        note(self.console, f"{_brand()} {__version__}")
 
     def cmd_status(self, _arg: str) -> None:
         """One screen, so a user does not have to ask four questions."""
@@ -409,7 +411,23 @@ class Repl:
         removed = self.brain.store.forget(row_id)
         note(self.console, "forgotten" if removed else "no such memory", OK if removed else WARN)
 
-    def cmd_learn(self, _arg: str) -> None:
+    def cmd_learn(self, arg: str) -> None:
+        word = arg.strip().lower()
+        if word == "pause":
+            self.agent.ralph.pause()
+            note(self.console, "learning paused — /learn resume to turn it back on")
+            return
+        if word == "resume":
+            self.agent.ralph.resume()
+            note(self.console, "learning resumed")
+            return
+        if word == "reset":
+            self.agent.ralph.reset()
+            note(self.console, "session learning reset — policy and typing patterns cleared")
+            return
+        if self.agent.ralph.paused:
+            note(self.console, "learning is paused — /learn resume to distil again", WARN)
+            return
         if self.brain is None:
             note(self.console, "memory is disabled (--no-brain)", WARN)
             return
@@ -432,6 +450,18 @@ class Repl:
         for draft, (row_id, created) in zip(drafts, written, strict=False):
             mark = "new" if created else "merged"
             self.console.print(Text(f"  [{draft.kind}/{mark} #{row_id}] {draft.text}", style="green"), markup=False)
+
+    def cmd_review(self, _arg: str) -> None:
+        note_text = self.agent.ralph.last_note
+        note(self.console, note_text or "no review yet — a failed step writes one")
+
+    def cmd_policy(self, _arg: str) -> None:
+        changes = self.agent.ralph.recent_changes()
+        if not changes:
+            note(self.console, "no policy changes yet")
+            return
+        for line in changes:
+            note(self.console, line)
 
     # --- auto-tuning and prompt evolution -------------------------------
     def _eval_tasks(self):
@@ -1189,9 +1219,13 @@ def _flag_tokens(option) -> list[str]:
     return [token for token in value if isinstance(token, str) and token.startswith("-")]
 
 
+def _brand() -> str:
+    return "ralph" if os.environ.get("HAUHAU_PERSONA", "").lower() == "ralph" else "hauhau"
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        prog="hauhau",
+        prog=_brand(),
         description="Conversational, self-learning CLI agent on a local Gemma GGUF.",
     )
     parser.add_argument("prompt", nargs="*", help="run a single turn and exit")
@@ -1870,6 +1904,7 @@ class Runtime:
             should_exit=lambda: not self.repl.running,
             stats=self.dashboard_stats,
             propose=propose,
+            history=lambda: self.agent.ralph.lines(),
         )
         try:
             window.run()
@@ -1929,7 +1964,7 @@ def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     if args.version:
         # Before config / server: version must work with a missing GGUF or config.
-        print(f"hauhau {__version__}")
+        print(f"{_brand()} {__version__}")
         return 0
     if args.bank:
         # Textual stays out of --plain and --version. Same reason the dashboard
@@ -1963,6 +1998,8 @@ def main(argv: list[str] | None = None) -> int:
             for change in changes:
                 note(console, f"  {change}")
 
+    if _brand() == "ralph":
+        cfg.agent.name = "Ralph"
     runtime = Runtime(args, cfg, profile, console, interface[1], interface[2], interface[3])
     try:
         runtime.start()
