@@ -2007,7 +2007,6 @@ def main(argv: list[str] | None = None) -> int:
         return run_bank(args)
     # A one-shot prompt must print on the terminal. The full-screen UI only
     # shows what it has drawn while it is running, and a prompt exits before that.
-    # (Keep this branch over any --bank merge side that is not in this tree.)
     if args.prompt:
         args.plain = True
     interface = None
