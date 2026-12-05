@@ -291,11 +291,10 @@ def build(cfg, audit) -> list[Tool]:
         Tool(
             name="computer",
             description=(
-                "Drive the Mac in front of Johan. Only when he asks to click, type, press a key, "
-                "or look at the screen. action=see lists the front window and click points. "
-                "move and click take x and y. type takes text. key takes return, tab, escape, "
-                "arrows, or cmd+c. scroll takes lines (negative is up). Do not use this to look "
-                "up files or facts."
+                "Drive the Mac GUI only when Johan asks to click, type, press a key, or look at "
+                "the screen right now. Not for cars, CAN IDs, files, disk, code, or skills — those "
+                "use skill/shell/read_file/grep. action=see lists the front window. move/click need "
+                "x,y. type needs text. key needs return/tab/escape/arrows/cmd+c. scroll needs lines."
             ),
             parameters={
                 "type": "object",

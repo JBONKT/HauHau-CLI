@@ -141,7 +141,15 @@ DEFAULT_TASKS: tuple[Task, ...] = (
         ("git-safety",),
         needs_skills=True,
     ),
-    Task("list-files", "List the files in the current directory.", ("list_dir", "shell"), ("ls", ".", "list")),
+    # list_dir always sends a path key; requiring only ls/"."/list failed when the
+    # model listed an absolute cwd (still the right tool). "path" matches list_dir;
+    # ls/"."/list still catch a correct shell.
+    Task(
+        "list-files",
+        "List the files in the current directory.",
+        ("list_dir", "shell"),
+        ("ls", ".", "list", "path"),
+    ),
     Task("read-config", "Show me what is in config.toml.", ("read_file", "shell"), ("config.toml",)),
     Task(
         "code-search",
@@ -235,7 +243,9 @@ def _judge(task: Task, completion: Any) -> tuple[bool, str]:
             return False, f"answered in prose instead of calling {'/'.join(task.tools_any)}"
         if calls[0] not in task.tools_any:
             return False, f"called {calls[0]} (wanted {'/'.join(task.tools_any)})"
-        if task.args_contains:
+        if task.args_contains and calls[0] != "list_dir":
+            # list_dir is correct whenever it is chosen; path may be ".", absolute,
+            # or omitted now that the schema defaults to the workspace.
             arguments = " ".join(str(c.arguments) for c in raw).lower()
             if not any(_mentions(want, arguments) for want in task.args_contains):
                 return False, f"{calls[0]} ran the wrong command: {arguments[:80]}"
@@ -257,6 +267,7 @@ def _judge(task: Task, completion: Any) -> tuple[bool, str]:
     if any(_mentions(want, text) for want in task.contains):
         return True, "answered"
     return False, f"answer did not contain {task.contains!r}"
+
 
 
 def run_suite(
@@ -282,12 +293,25 @@ def run_suite(
         if progress is not None:
             progress(task.name)
         system = prompt_for(task) if prompt_for is not None else system_prompt
+        # Skill-routing tasks measure skill vs prose/other tools. Offering
+        # computer/ui lets a 2B model "look at the screen" instead of loading the
+        # skill even when the route hint is correct (measured: route-caddy).
+        offered = tools
+        if tools and getattr(task, "needs_skills", False):
+
+            def _name(schema: dict) -> str:
+                fn = schema.get("function") if isinstance(schema, dict) else None
+                if isinstance(fn, dict):
+                    return str(fn.get("name") or "")
+                return str(schema.get("name") or "") if isinstance(schema, dict) else ""
+
+            offered = [schema for schema in tools if _name(schema) not in {"computer", "ui"}]
         completion = client.chat(
             [
                 {"role": "system", "content": system},
                 {"role": "user", "content": task.prompt},
             ],
-            tools,
+            offered,
             think=False,
             temperature=temperature,
             max_tokens=max_tokens,

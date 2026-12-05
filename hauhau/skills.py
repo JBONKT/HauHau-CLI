@@ -364,26 +364,29 @@ def route(query: str, skills: list[Skill]) -> Skill | None:
     the runner-up outright: two plausible skills is a question for the model,
     not a coin flip by the router.
     """
-    folded = _fold(query)
-    words = set(_WORD.findall(folded))
+    query_fold = _fold(query)
+    words = set(_WORD.findall(query_fold))
     if not words:
         return None
     # How many skills claim each trigger, counted once: recomputing the set for
     # every other skill inside the loop made route() quadratic (31.6 ms at 300
     # skills, measured).
-    folded = [{_fold(term) for term in skill.triggers if term} for skill in skills]
+    claims_per_skill = [{_fold(term) for term in skill.triggers if term} for skill in skills]
     owners: dict[str, int] = {}
-    for claims in folded:
+    for claims in claims_per_skill:
         for term in claims:
             owners[term] = owners.get(term, 0) + 1
     scores: list[tuple[float, Skill]] = []
-    for skill, claims in zip(skills, folded, strict=True):
+    for skill, claims in zip(skills, claims_per_skill, strict=True):
         if not claims:
             continue
         shared = max(owners.get(term, 0) for term in claims)
         score = 0.0
         for term in claims:
-            hit = term in words if " " not in term else term in folded
+            # Multi-word triggers match as a phrase in the full query, not as a
+            # membership test against the list of claim-sets (the old `folded`
+            # name was overwritten and made phrase hits impossible).
+            hit = term in words if " " not in term else term in query_fold
             if hit:
                 score += 1.0 / math.log(2 + max(shared, 1))
         if _fold(skill.name) in words:
@@ -402,7 +405,8 @@ def route(query: str, skills: list[Skill]) -> Skill | None:
 def route_hint(skill: Skill) -> str:
     """One line that tells the model which skill this question is about."""
     return (
-        f"This question is about skill `{skill.name}`. Your first call must be the skill tool "
-        f"with name `{skill.name}`; it holds the answer and the file paths. Answering from the "
-        "description above is wrong, and so is asking the user which subject they meant."
+        f"This question is about skill `{skill.name}`. Your first tool call MUST be the skill tool "
+        f"with name `{skill.name}` (and no other tool first — not computer, shell, or web_fetch). "
+        "The skill body holds the answer and paths. Answering from the index description is wrong; "
+        "do not ask which subject the user meant."
     )

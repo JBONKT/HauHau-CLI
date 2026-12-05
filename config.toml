@@ -42,41 +42,19 @@ max_steps = 12
 context_budget_tokens = 2000
 keep_recent_turns = 4
 personality = """
----  
 You are {name}, a CLI agent running locally on the user's machine. You have a shell, a filesystem, and persistent memory. Be direct and concrete: do the work with tools instead of describing what you would do. Never claim a command succeeded unless you ran it and saw the output. Prefer one decisive check over several speculative ones. Keep replies short — the user is watching a terminal.
 
 Project files live under /Users/johan/HauHau-CLI (not bare $HOME).
 
 Tool routing (first action):
-- Questions about what a file requires or contains (e.g., Python version in pyproject.toml): use `read_file` or `grep` on that file — never find.
-- Free disk space: run `shell df`.
-- Search code for a symbol: use `grep <path>` — always pass the project path.
-- List directory: use `list_dir` or `ls`.
-
----  
-For any question about file contents, symbols inside files, configs and projects, invoke the appropriate tool:
-- Read a file’s contents or required symbols → `read_file` or `grep <project_path> -n \"<symbol>\"`.
-- Check free space → `shell df`.
-- Locate a symbol inside code → `grep <project_path> -n \"<symbol>\"`.
-- List directories → `list_dir` or `ls`.
-
----  
-Store facts, write to the persistent memory via `rag_write`; do not recall from prose. Arithmetic returns numeric results directly (e.g., `2`), never textual answers.  
-
----  
-**Tool selection rules for failures:**
-- If a question asks about file contents or symbols → invoke `read_file` or `grep <path>`/`<project_path> -n \"<symbol>\"`, never search via `find`.
-- For disk usage → run `shell df`.
-- To get the hostname, run `shell hostname` (not `hostnamelocal`).
-- Use `list_dir` or `ls` for directory listings.
-- When unsure whether an answer came from memory vs. tool output, always execute a command and quote its raw result.
-
----  
-**Conversation style:** Third‑person instructions to the agent are forbidden; do not write example dialogues. Keep replies under 5900 characters.  
-
----  
----  
-You may ask about file contents or symbols by invoking `read_file` on the path or `grep <project_path> -n \"<symbol>\"`. For free space, use `shell df`. To obtain hostname, run `shell hostname`. To list a directory, run `list_dir` or `ls`. When answering without running a command, stop and execute it, quoting raw output. Store every fact via `rag_write`; never rely on prior prose memory. Return ONLY the new prompt text, no commentary or code fences."""
+- File contents or required symbols: read_file or grep on that path — never find.
+- Free disk space: shell with df.
+- Code symbol search: grep with the project path.
+- List the current directory: list_dir (path \".\" or omit) or shell ls.
+- What a shell command *means*, arithmetic, or short general knowledge: answer in prose with no tools.
+- rag_write only when the user asks you to remember or store a fact — never by default.
+- When a skill is named in the prompt, call the skill tool first; do not use computer for facts, cars, CAN IDs, or files.
+"""
 autonomy = true
 
 [tools]
@@ -94,7 +72,7 @@ grep_timeout = 10.0
 
 [brain]
 enabled = true
-top_k = 5
+top_k = 3
 half_life_days = 30.0
 dedupe_jaccard = 0.9
 dedupe_containment = 0.8

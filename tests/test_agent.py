@@ -1153,7 +1153,8 @@ class TestSkillRouter(AgentTestCase):
         agent._routed = agent._route_skill("vilken adress har klustret i min caddy?")
         prompt = agent.system_prompt("vilken adress har klustret i min caddy?")
         self.assertIn("skill `caddy-bana`", prompt)
-        self.assertTrue(prompt.rstrip().endswith("which subject they meant."))
+        self.assertIn("not computer, shell, or web_fetch", prompt)
+        self.assertTrue(prompt.rstrip().endswith("which subject the user meant."))
 
     def test_load_mode_injects_the_body(self) -> None:
         agent = self._agent(router="load")

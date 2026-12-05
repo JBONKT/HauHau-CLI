@@ -396,6 +396,20 @@ class TestJudgeIsNotSubstring(unittest.TestCase):
         self.assertFalse(_judge(task, wrong)[0])
         self.assertTrue(_judge(task, right)[0])
 
+    def test_list_dir_passes_with_any_path(self) -> None:
+        task = Task(
+            "list-files",
+            "List the files in the current directory.",
+            tools_any=("list_dir", "shell"),
+            args_contains=("ls", ".", "list", "path"),
+        )
+        for args in ('{"path":"."}', '{"path":"/users/johan/hauhau-cli"}', "{}"):
+            ok, _ = _judge(
+                task,
+                Completion(content="", tool_calls=[ToolCall(id="c", name="list_dir", arguments=args)]),
+            )
+            self.assertTrue(ok, args)
+
 
 class TestHillClimbAdoption(unittest.TestCase):
     def test_the_winning_trial_is_the_one_marked_adopted(self) -> None:

@@ -1,7 +1,7 @@
 ---
 name: caddy-bana
 description: "Johans bil: VW Caddy 2018 2.0 TDI DFSF (EA288/EDC17C64), MQ250 250 Nm, banbil: vrid, vikt, bromsar, fjädring, EGR/DPF/AdBlue. Använd när frågan gäller bilen, Caddyn, DFSF eller banbygge."
-triggers: ["caddy", "dfsf", "mq250", "edc17", "banbil", "banbygge", "varvtid"]
+triggers: ["caddy", "dfsf", "mq250", "edc17", "banbil", "banbygge", "varvtid", "instrument cluster", "can address"]
 allowed-tools: ["read_file", "grep", "shell", "list_dir"]
 ---
 
