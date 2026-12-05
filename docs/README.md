@@ -16,6 +16,7 @@ How HauHau is built and what it still lacks.
 | `pycharm-tutorials-index.md` | Index of the PyCharm material and what transfers here |
 | `db-analysis-2026-11-29.md` | When the SQLite store should move to something else |
 | `hauhau-minne-2026-11-29.md` | Everything measured about this package in one place: machine, model, KV arithmetic, data dir, tool surface, skills, memory layers, gates, known gaps |
+| `hauhau-web-design.md` | Designförslag: Hauhau Web — same agent in the browser; layout, insight panels, design system, SSE, security (127.0.0.1 only) |
 
 ## bil/
 
