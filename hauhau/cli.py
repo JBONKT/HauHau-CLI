@@ -1210,6 +1210,11 @@ def build_parser() -> argparse.ArgumentParser:
         help="widget dashboard (chat, live stats, scrolling) instead of the full-screen frame",
     )
     parser.add_argument(
+        "--bank",
+        action="store_true",
+        help="open the memory and tool bank (menu, tool cards, system stats) and exit",
+    )
+    parser.add_argument(
         "--term",
         action="store_true",
         help="HauTerm: block terminal with the agent beside it (exit status, AI on ctrl-g/ctrl-o)",
@@ -1926,6 +1931,15 @@ def main(argv: list[str] | None = None) -> int:
         # Before config / server: version must work with a missing GGUF or config.
         print(f"hauhau {__version__}")
         return 0
+    if args.bank:
+        # Textual stays out of --plain and --version. Same reason the dashboard
+        # is imported only when --tui is chosen.
+        try:
+            from .bank import run_bank
+        except ImportError as exc:
+            print(str(exc), file=sys.stderr)
+            return 2
+        return run_bank(args)
     interface = None
     try:
         interface = _pick_interface(args)
