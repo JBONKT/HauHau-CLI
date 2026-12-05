@@ -7,7 +7,7 @@ allowed-tools: ["read_file", "grep", "shell", "list_dir"]
 
 # vag-verktyg
 
-Verktygslandskapet kring bilen ovan. Alla dokument ligger i `/Users/johan/HauHau-CLI/`.
+Verktygslandskapet kring bilen ovan. Alla dokument ligger i `/Users/johan/Documents/hauhau-cli/`.
 
 ## Vilket verktyg gör vad
 

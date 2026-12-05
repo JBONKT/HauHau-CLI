@@ -84,6 +84,12 @@ _NEEDS_SPECIFICS = {"semantic", "procedural"}
 # A memory that quantifies over "anything" carries no information: it passed the
 # old guard whenever it also happened to name a flag.
 _VAGUE = re.compile(r"\b(?:anything|everything|something|things|stuff|whatever|etc)\b", re.IGNORECASE)
+# A session that claims it succeeded, without naming a path or a command, is
+# the model congratulating itself. That row then outranks the real fact.
+_BOAST = re.compile(
+    r"\b(?:successfully|the session|this session|as requested|requested queries|exactly three)\b",
+    re.IGNORECASE,
+)
 
 # Naming a real tool, service or platform is as specific as naming a path: the
 # old rule rejected "the CI provider is GitHub Actions" while accepting
@@ -150,6 +156,8 @@ def durable(draft: Draft, anchors: tuple[str, ...] = ()) -> bool:
     the noise this guard exists to drop.
     """
     kind = (draft.kind or "").strip().lower()
+    if _BOAST.search(draft.text) and not _SPECIFIC.search(draft.text):
+        return False
     if kind in KINDS and kind not in _NEEDS_SPECIFICS:
         return True
     if _VAGUE.search(draft.text):

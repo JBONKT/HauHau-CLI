@@ -149,6 +149,8 @@ class Repl:
             "/remember": self.cmd_remember,
             "/forget": self.cmd_forget,
             "/learn": self.cmd_learn,
+            "/sleep": self.cmd_sleep,
+            "/promote": self.cmd_promote,
             "/review": self.cmd_review,
             "/policy": self.cmd_policy,
             "/sync": self.cmd_sync,
@@ -337,7 +339,13 @@ class Repl:
             note(self.console, "memory is disabled (--no-brain)", WARN)
             return
         if arg.strip():
-            hits = self.brain.recall(arg.strip(), k=10)
+            query = arg.strip()
+            tier = "short"
+            if query.startswith("long "):
+                tier, query = "long", query[5:].strip()
+            elif query.startswith("all "):
+                tier, query = "all", query[4:].strip()
+            hits = self.brain.recall(query, k=10, tier=tier)
             if not hits:
                 note(self.console, f"nothing remembered about {arg.strip()!r}")
                 return
@@ -354,6 +362,9 @@ class Repl:
             ("total", str(stats["total"])),
             ("by kind", ", ".join(f"{k}={v}" for k, v in stats["by_kind"].items()) or "-"),
             ("with vectors", str(stats["with_embeddings"])),
+            ("short", str(stats.get("short", "-"))),
+            ("long", str(stats.get("long", "-"))),
+            ("closed", str(stats.get("closed", "-"))),
             ("database", f"{stats['db']} ({human_bytes(stats['db_bytes'])})"),
         ]
         if stats.get("embeddings_error"):
@@ -410,6 +421,25 @@ class Repl:
             return
         removed = self.brain.store.forget(row_id)
         note(self.console, "forgotten" if removed else "no such memory", OK if removed else WARN)
+
+    def cmd_promote(self, arg: str) -> None:
+        if self.brain is None:
+            note(self.console, "memory is disabled (--no-brain)", WARN)
+            return
+        try:
+            row_id = int(arg.strip())
+        except ValueError:
+            note(self.console, "usage: /promote <id>", WARN)
+            return
+        path = self.brain.promote(row_id)
+        note(self.console, path or "no such memory", OK if path else WARN)
+
+    def cmd_sleep(self, _arg: str) -> None:
+        if self.brain is None:
+            note(self.console, "memory is disabled (--no-brain)", WARN)
+            return
+        made = self.brain.sleep()
+        note(self.console, f"consolidated {made} episode groups into long-term notes", OK if made else WARN)
 
     def cmd_learn(self, arg: str) -> None:
         word = arg.strip().lower()
@@ -1500,7 +1530,7 @@ class Runtime:
         )
         self.repl.registry_factory = self._build_registry
 
-    def _warn_skill_index(self, budget_chars: int = 2500) -> None:
+    def _warn_skill_index(self, budget_chars: int = 8000) -> None:
         """Say so at startup when the resident index has grown past its budget.
 
         Every skill costs prompt tokens on every turn, and a 27-skill index of full
@@ -1724,7 +1754,7 @@ class Runtime:
             "threads": f"{self.cfg.model.n_threads}t",
             "ram": f"{self.profile.ram_gb:g} GB",
             "workspace": short_name(str(self.cfg.workspace), width=16),
-            "memories": f"{total} mem" if total is not None else "",
+            "memories": str(total) if total is not None else "",
             "state": "thinking…" if self.ui.busy else "ready",
         }
 
@@ -1975,6 +2005,10 @@ def main(argv: list[str] | None = None) -> int:
             print(str(exc), file=sys.stderr)
             return 2
         return run_bank(args)
+    # A one-shot prompt must print on the terminal. The full-screen UI only
+    # shows what it has drawn while it is running, and a prompt exits before that.
+    if args.prompt:
+        args.plain = True
     interface = None
     try:
         interface = _pick_interface(args)
@@ -2004,7 +2038,9 @@ def main(argv: list[str] | None = None) -> int:
     try:
         runtime.start()
     except _StartupError as stop:
-        error_panel(console, stop.message)
+        # The screen console buffers into a window that is not running yet, so
+        # a failure here used to exit with a blank terminal.
+        error_panel(make_console(), stop.message)
         return stop.code
 
     if args.prompt:

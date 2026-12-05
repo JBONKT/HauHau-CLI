@@ -4,7 +4,7 @@ import json
 import unittest
 from unittest import mock
 
-from hauhau.llm import LlamaClient, LLMError, ToolCall
+from hauhau.llm import LlamaClient, LLMError, ToolCall, coerce_tool_arguments, sanitize_tool_calls
 
 
 class FakeResponse:
@@ -365,4 +365,26 @@ class TestProxyBypass(unittest.TestCase):
 
         source = inspect.getsource(LlamaClient)
         self.assertIn("ProxyHandler({})", source)
+
+
+class TestBrokenToolArguments(unittest.TestCase):
+    def test_an_unclosed_string_is_wrapped(self) -> None:
+        repaired = json.loads(coerce_tool_arguments('{"text": "no end'))
+        self.assertIn("_unparsed", repaired)
+
+    def test_valid_arguments_stay_an_object(self) -> None:
+        self.assertEqual(json.loads(coerce_tool_arguments('{"cmd":"ls"}')), {"cmd": "ls"})
+
+    def test_history_is_rewritten_in_place(self) -> None:
+        messages = [
+            {
+                "role": "assistant",
+                "tool_calls": [
+                    {"function": {"name": "rag_write", "arguments": '{"text": "open'}}
+                ],
+            }
+        ]
+        sanitize_tool_calls(messages)
+        arguments = messages[0]["tool_calls"][0]["function"]["arguments"]
+        self.assertIsInstance(json.loads(arguments), dict)
 

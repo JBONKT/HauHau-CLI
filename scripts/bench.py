@@ -56,6 +56,12 @@ BUDGETS: dict[str, float] = {
     "llm.parse.2000": 400.0,
     "config.load": 5.0,
     "config.dumps": 3.0,
+    # The full-screen chrome is redrawn on every fragment and every keystroke, so
+    # its cost is paid per character the user reads. Measured 0.02 ms for the
+    # chrome and 4 ms for 2000 streamed tokens on this machine.
+    "tui.repaint.400": 2.0,
+    "tui.welcome": 1.0,
+    "tui.inline.2000": 40.0,
     "startup.import": 600.0,
     # The flag measured 23.1 ms on this machine, within 0.2 ms of bare
     # ``python -c pass`` (22.9 ms), so the interpreter *is* the cost. Budget
@@ -484,6 +490,60 @@ def bench_config(b: Bench) -> None:
     b.record("config.dumps", "ms", timed(lambda: config_mod.dumps(cfg), repeat=50, warmup=3))
 
 
+def bench_tui(b: Bench) -> None:
+    """The render path: one repaint of the chrome, and one streamed answer.
+
+    Every measurement here is paid while the user is watching, so a regression
+    is visible as lag rather than as a slow command.
+    """
+    from hauhau.tui import ScreenApp, ScreenUI, _Inline
+
+    stats = {"name": "Hauhau", "model": "gemma-4-e2b", "ctx": "16k", "workspace": "~/HauHau-CLI"}
+
+    def make(transcript: int) -> ScreenApp:
+        ui = ScreenUI()
+        app = ScreenApp(
+            ui,
+            submit=lambda text: None,
+            restart_backend=lambda: None,
+            should_exit=lambda: False,
+            stats=lambda: dict(stats),
+        )
+        app._output_size = lambda: (100, 30)
+        ui.first_turn = transcript == 0
+        for index in range(transcript):
+            ui.fragments.append(("", f"line {index} of a transcript with a few words on it\n"))
+        return app
+
+    first = make(0)
+    b.record(
+        "tui.welcome",
+        "ms",
+        timed(lambda: (first._header(), first._chat_view(), first._status()), repeat=50, warmup=3),
+        "100x30, first screen",
+    )
+    full = make(400)
+    b.record(
+        "tui.repaint.400",
+        "ms",
+        timed(lambda: (full._header(), full._chat_view(), full._status()), repeat=50, warmup=3),
+        "100x30, 400 lines",
+    )
+    tokens = ["Det är **däck", "** som gäller", " och `-q`", " döljer allt.\n"] * 500
+
+    def stream() -> None:
+        inline = _Inline()
+        for token in tokens:
+            inline.feed(token)
+
+    b.record(
+        "tui.inline.2000",
+        "ms",
+        timed(stream, repeat=10, warmup=2),
+        "2000 tokens of Markdown",
+    )
+
+
 def _peak_mb() -> float:
     """Peak RSS in MB. macOS reports bytes, Linux kilobytes."""
     raw = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
@@ -526,6 +586,7 @@ def main() -> int:
         ("journal", bench_journal),
         ("session", bench_session),
         ("config", bench_config),
+        ("tui", bench_tui),
         ("prompt", bench_prompt),
     ]
     started = time.perf_counter()

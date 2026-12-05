@@ -29,6 +29,41 @@ class LLMError(RuntimeError):
     pass
 
 
+def coerce_tool_arguments(raw: Any) -> str:
+    """Arguments as one JSON object the server can parse.
+
+    A tool call whose arguments are not JSON is stored in the transcript and
+    re-sent on the next step. llama-server then answers HTTP 500
+    ("Failed to parse tool call arguments") and every later turn dies with it.
+    An unparseable blob is kept, clipped, inside a valid object.
+    """
+    if isinstance(raw, dict):
+        return json.dumps(raw, ensure_ascii=False)
+    text = raw if isinstance(raw, str) else ""
+    try:
+        value = json.loads(text or "{}")
+    except json.JSONDecodeError:
+        value = None
+    if isinstance(value, dict):
+        return json.dumps(value, ensure_ascii=False)
+    return json.dumps({"_unparsed": text[:800]}, ensure_ascii=False)
+
+
+def sanitize_tool_calls(messages: list[dict]) -> None:
+    """Rewrite every tool call in ``messages`` so its arguments parse as JSON."""
+    for message in messages:
+        calls = message.get("tool_calls") if isinstance(message, dict) else None
+        if not isinstance(calls, list):
+            continue
+        for call in calls:
+            if not isinstance(call, dict):
+                continue
+            function = call.get("function")
+            if not isinstance(function, dict) or "arguments" not in function:
+                continue
+            function["arguments"] = coerce_tool_arguments(function.get("arguments"))
+
+
 @dataclass
 class ToolCall:
     id: str
@@ -159,13 +194,60 @@ class LlamaClient:
         on_reasoning: Callable[[str], None] | None = None,
         **params: Any,
     ) -> Completion:
+        temperature = params.pop("temperature", 0.7)
+        top_p = params.pop("top_p", 0.95)
+        max_tokens = params.pop("max_tokens", 1024)
+        extra = dict(params)
+        sanitize_tool_calls(messages)
+        # A broken tool-call in the transcript makes every later request 500.
+        # One try with the repaired calls, then one try with tools omitted.
+        # A second try that still sends tools repeats the same request.
+        last: LLMError | None = None
+        attempts: tuple[list[dict] | None, ...] = (tools, None) if tools else (None,)
+        for use_tools in attempts:
+            try:
+                return self._complete(
+                    messages,
+                    use_tools,
+                    stream=stream,
+                    think=think,
+                    on_token=on_token,
+                    on_reasoning=on_reasoning,
+                    temperature=temperature,
+                    top_p=top_p,
+                    max_tokens=max_tokens,
+                    extra=extra,
+                )
+            except LLMError as exc:
+                last = exc
+                if use_tools is None or "Failed to parse tool call arguments" not in str(exc):
+                    raise
+                sanitize_tool_calls(messages)
+        if last is None:
+            raise LLMError("tool-call retry ended without an error")
+        raise last
+
+    def _complete(
+        self,
+        messages: list[dict],
+        tools: list[dict] | None,
+        *,
+        stream: bool,
+        think: bool,
+        on_token: Callable[[str], None] | None,
+        on_reasoning: Callable[[str], None] | None,
+        temperature: float,
+        top_p: float,
+        max_tokens: int,
+        extra: dict[str, Any],
+    ) -> Completion:
         payload: dict[str, Any] = {
             "model": self.model_name,
             "messages": messages,
             "stream": stream,
-            "temperature": params.pop("temperature", 0.7),
-            "top_p": params.pop("top_p", 0.95),
-            "max_tokens": params.pop("max_tokens", 1024),
+            "temperature": temperature,
+            "top_p": top_p,
+            "max_tokens": max_tokens,
             "chat_template_kwargs": {"enable_thinking": bool(think)},
         }
         if tools:
@@ -175,7 +257,7 @@ class LlamaClient:
             # Without this, llama.cpp omits usage from a streamed response, so
             # the caller cannot report token counts.
             payload["stream_options"] = {"include_usage": True}
-        payload.update(params)
+        payload.update(extra)
 
         req = self._request("/v1/chat/completions", payload)
         if not stream:
@@ -231,7 +313,7 @@ class LlamaClient:
             return "{}"
         value = function.get("arguments")
         if isinstance(value, str):
-            return value or "{}"
+            return coerce_tool_arguments(value)
         if isinstance(value, dict):
             return json.dumps(value, ensure_ascii=False)
         return "{}"

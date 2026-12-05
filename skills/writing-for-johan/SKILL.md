@@ -10,6 +10,12 @@ allowed-tools: ["read_file", "write_file", "edit_file"]
 Johan reads fast and dislikes padding. He switches between Swedish and English; answer
 in the language he used, and keep identifiers, commands and paths verbatim.
 
+## On the terminal
+
+The panel is narrow. Plain sentences. The first line answers this message only.
+Then at most six short lines. No bold label on every line. No ralph block. No "Jobb klart".
+A story only if this message asked for one. Code in a fence. No wide table.
+
 ## Shape
 
 - **Result first**, then the reason, then the caveat. One sentence each when possible.

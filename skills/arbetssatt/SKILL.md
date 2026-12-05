@@ -55,7 +55,7 @@ vinner på att göra **rätt sak först** och **aldrig påstå något du inte se
 
 Körde du fel två gånger, eller hittade du rätt kommando/fil? Skriv det direkt:
 
-`note_lesson("För att X, kör Y i /Users/johan/HauHau-CLI")` — imperativ,
+`note_lesson("För att X, kör Y i /Users/johan/Documents/hauhau-cli")` — imperativ,
 självständig mening, med orden Johan själv skulle skriva (lexikaliskt minne).
 
 ## Antimönster

@@ -10,9 +10,13 @@ from hauhau.agent import (
     UI,
     Agent,
     asks_instead_of_acting,
+    cites_tool,
     commands_to_run,
     is_continue_cue,
+    is_greeting,
+    narrates_checklist,
     offers_to_act,
+    recover_written_call,
     says_it_cannot,
     written_instead_of_called,
 )
@@ -585,6 +589,54 @@ class TestAutonomy(AgentTestCase):
         self.assertEqual(self.log, ["df -h"], "the nudge made it use a tool")
         self.assertIn("working out what was meant", " ".join(ui.statuses))
 
+    def test_a_greeting_is_not_turned_into_work(self) -> None:
+        client = FakeClient([reply("Yo, what's up?")])
+        agent = self.make_agent(client)
+        text = agent.run_turn("Hello!")
+        self.assertEqual(text, "Yo, what's up?")
+        self.assertEqual(agent.nudges_this_turn, 0)
+        self.assertEqual(len(client.calls), 1)
+        self.assertTrue(is_greeting("Hello!"))
+        self.assertFalse(is_greeting("hello, check the disk"))
+        self.assertFalse(
+            cites_tool(
+                "The skills folder is the answer.",
+                "#130 [procedural] score=0.98 Long-term memory is tier long. /promote writes the file.",
+            )
+        )
+        self.assertTrue(
+            cites_tool(
+                "Long-term memory is tier long.",
+                "#130 [procedural] score=0.98 Long-term memory is tier long. /promote writes the file.",
+            )
+        )
+        self.assertTrue(cites_tool("ProductVersion:\t\t27.2.1", "ProductVersion:\t\t27.2.1\nBuildVersion:\t\t25A362"))
+
+    def test_an_invented_stdout_is_run_for_real(self) -> None:
+        fake = (
+            'ralph:\n{"tool":"echo","text":"df -h",'
+            '"stdout":"Filesystem Size Used Avail\\n/dev/sda1 50G 15G 35G"}'
+        )
+        self.assertEqual(recover_written_call(fake, {"echo"})[:2], ("echo", {"text": "df -h"}))
+        self.assertEqual(recover_written_call(fake, {"echo"})[2], "fake")
+        self.assertEqual(
+            recover_written_call('{"tool":"echo","text":"df -h"}', {"echo"})[:2],
+            ("echo", {"text": "df -h"}),
+        )
+        client = FakeClient([reply(fake), reply("35G free")])
+        ui = SpyUI()
+        agent = self.make_agent(client, ui=ui)
+        text = agent.run_turn("Hello!")
+        self.assertEqual(text, "35G free")
+        self.assertEqual(self.log, ["df -h"])
+        self.assertTrue(any("not from a tool" in status for status in ui.statuses))
+        transcript = " ".join(
+            message.get("content", "")
+            for message in agent.messages
+            if isinstance(message.get("content"), str)
+        )
+        self.assertNotIn("/dev/sda1", transcript)
+
     def test_the_nudge_is_audited(self) -> None:
         audit = FakeAudit()
         client = FakeClient([reply("Vill du att jag kollar?"), reply("Klart.")])
@@ -817,6 +869,33 @@ class TestDetectorFalsePositives(unittest.TestCase):
         for text in ('```json\n{"tool_name": "shell", "params": {"cmd": "df -h"}}\n```',
                      '```\n{"name": "shell", "arguments": {"cmd": "df -h"}}\n```'):
             self.assertTrue(written_instead_of_called(text), text)
+
+    def test_a_narrated_job_is_not_an_answer(self) -> None:
+        self.assertTrue(narrates_checklist("Job start: Berätta en saga.\nJob done."))
+        self.assertFalse(narrates_checklist("Jobb klart."))
+        self.assertFalse(narrates_checklist("Det var en gång en räv."))
+
+    def test_a_shell_colon_line_is_a_call(self) -> None:
+        found = recover_written_call("shell: ls /Users/johan/Documents/hauhau-cli", {"shell"})
+        self.assertIsNotNone(found)
+        self.assertEqual(found[0], "shell")
+        self.assertEqual(found[2], "shell")
+        self.assertTrue(found[1]["cmd"].startswith("ls "))
+        written = recover_written_call(
+            'webbsok{url:<|"|>https://www.google.com/search?q=dack&hl=sv<|"|>}',
+            {"web_fetch"},
+        )
+        self.assertEqual(written[0], "web_fetch")
+        self.assertIn("google.com/search", written[1]["url"])
+        glued = recover_written_call("shell:ls /Users/johan/Documents/hauhau-cli", {"shell"})
+        self.assertIsNotNone(glued)
+        self.assertTrue(glued[1]["cmd"].startswith("ls "))
+        buried = recover_written_call(
+            "Hostname är inte känt utan att köra kommandot `shell hostname`.",
+            {"shell"},
+        )
+        self.assertIsNotNone(buried)
+        self.assertEqual(buried[1]["cmd"], "hostname")
 
     def test_prose_about_tool_calls_is_not_a_written_call(self) -> None:
         for text in ("Ett anrop skickas som en tool_call, inte som text.",

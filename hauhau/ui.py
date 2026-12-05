@@ -45,6 +45,9 @@ ACCENT = "#7aa2f7"
 OK = "green"
 WARN = "yellow"
 ERR = "red"
+# Inline code and fences sit one step warmer than the accent, so a snippet is
+# never mistaken for a link or a header in the transcript.
+CODE_HEX = "#e0af68"
 # Rich accepts named colours; prompt_toolkit needs hex, so keep both.
 MUTED = "grey58"
 MUTED_HEX = "#565f89"
@@ -87,6 +90,8 @@ COMMAND_GROUPS: list[tuple[str, list[tuple[str, str]]]] = [
             ("/remember", "store a fact yourself"),
             ("/forget", "delete a memory by id"),
             ("/learn", "distil this session, or pause / resume / reset learning"),
+            ("/promote", "move one memory to long-term: /promote 12"),
+            ("/sleep", "fold repeated episodes into one lasting note"),
             ("/review", "the last Ralph review of a failed step"),
             ("/policy", "what this session decided to try next"),
         ],
@@ -137,6 +142,8 @@ COMMAND_USAGE: dict[str, str] = {
     ),
     "/remember": "/remember <text> store a fact by hand, deduplicated like any other",
     "/forget": "/forget <id>     delete one memory by id (see /mem for ids)",
+    "/promote": "/promote 12     move memory 12 to mind/long. /prune will not delete it",
+    "/sleep": "/sleep           merge 3+ similar episodes into one long-term note",
     "/learn": (
         "/learn           distil this session into memory now (also runs on exit)\n"
         "/learn pause     stop session learning\n"

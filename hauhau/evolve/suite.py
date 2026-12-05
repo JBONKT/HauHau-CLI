@@ -13,12 +13,19 @@ stable enough to compare two prompts.
 
 from __future__ import annotations
 
+import json
 import re
 import time
 from dataclasses import dataclass, field
 from typing import Any
 
-from ..llm import LlamaClient
+from ..agent import recover_written_call
+from ..llm import LlamaClient, ToolCall
+
+_WRITTEN_TOOLS = frozenset({
+    "shell", "read_file", "write_file", "edit_file", "grep", "find", "list_dir",
+    "rag_query", "rag_write", "note_lesson", "skill", "web_fetch",
+})
 
 
 @dataclass(frozen=True)
@@ -201,8 +208,15 @@ def _mentions(want: str, haystack: str) -> bool:
 
 def _judge(task: Task, completion: Any) -> tuple[bool, str]:
     raw = list(getattr(completion, "tool_calls", None) or [])
-    calls = [c.name for c in raw]
     text = str(getattr(completion, "content", "") or "").strip()
+    if not raw and text:
+        # The live loop runs a call the model wrote as text. Eval counts that
+        # too, or a working shell{cmd:...} looks like prose.
+        recovered = recover_written_call(text, _WRITTEN_TOOLS)
+        if recovered is not None:
+            name, args, _kind = recovered
+            raw = [ToolCall(id="written", name=name, arguments=json.dumps(args))]
+    calls = [c.name for c in raw]
     if task.tools_any:
         if not calls:
             return False, f"answered in prose instead of calling {'/'.join(task.tools_any)}"

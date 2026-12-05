@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from . import files, memory, search, shell, ui
+from . import computer, files, jobs, memory, search, shell, ui
 from . import journal as journal_tools
 from . import skills as skill_tools
 from . import web as web_tools
@@ -18,6 +18,8 @@ def build_registry(cfg, audit, brain=None, confirm=None, journal=None, skills=No
     tools += search.build(cfg, audit)
     if getattr(cfg.tools, "web", True):
         tools += web_tools.build(cfg, audit)
+    tools += computer.build(cfg, audit)
+    tools += jobs.build(cfg, audit)
     tools += ui.build(cfg, audit, skills, confirm)
     if brain is not None:
         tools += memory.build(cfg, audit, brain)

@@ -10,7 +10,7 @@ from unittest import mock
 
 from hauhau.audit import Audit
 from hauhau.config import Config
-from hauhau.tools.web import _host_is_blocked, build
+from hauhau.tools.web import _host_is_blocked, ascii_url, build
 
 
 class _Handler(http.server.BaseHTTPRequestHandler):
@@ -56,6 +56,11 @@ class WebFetchTests(unittest.TestCase):
         self.audit = Audit(Path(tempfile.mkdtemp()) / "audit.jsonl", "test", enabled=False)
         self.tools = {t.name: t for t in build(self.cfg, self.audit)}
         self.fetch = self.tools["web_fetch"].run
+
+    def test_a_swedish_query_becomes_an_ascii_url(self) -> None:
+        url = ascii_url("https://html.duckduckgo.com/html/?q=hur+en+däckmaskin+monterar")
+        url.encode("ascii")
+        self.assertIn("d%C3%A4ckmaskin", url)
 
     def test_host_blocklist(self) -> None:
         blocked = ("127.0.0.1", "2130706433", "0x7f000001", "0", "localhost", "localhost.",

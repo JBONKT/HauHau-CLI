@@ -13,7 +13,7 @@ Always `.venv/bin/python` inside a project; `python3` on PATH is Homebrew 3.15 a
 none of the project's packages.
 
 ```
-/Users/johan/HauHau-CLI/.venv/bin/python --version      # 3.15.x
+/Users/johan/Documents/hauhau-cli/.venv/bin/python --version      # 3.15.x
 .venv/bin/python -c "import rich, textual; print('ok')"
 ```
 

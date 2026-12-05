@@ -27,11 +27,12 @@ DESCRIPTION_CHARS = 180
 # like an answer to a small model, which then skips the tool call that would have
 # produced the fact.
 TRIGGER_CHARS = 130
-# What one skill costs in the prompt, all in: name, routing words and cue. At
-# ~80 characters a 27-skill index stays near 600 tokens, which is the budget
-# that measured best on this machine.
+# What one skill costs in the prompt, all in: name, routing words and cue. The
+# line stays short on purpose. Full descriptions at ~990 tokens dropped /eval
+# from 14/15 to 7/15. Eighty of these 80-character lines fit in ~2000 tokens,
+# which is the ceiling the 32k context was raised to hold.
 INDEX_LINE_CHARS = 80
-MAX_LISTED = 40
+MAX_LISTED = 80
 
 # The sentence a description ends with - "Use when …" - is the routing cue the
 # index exists for, so a clip keeps it and shortens the front instead.
@@ -330,9 +331,8 @@ def prompt_block(skills: list[Skill]) -> str:
     if not skills:
         return ""
     lines = [
-        "Skills: procedures installed on this machine. Load the matching one with the skill "
-        "tool *before* acting - but a skill says *how*, and only a tool call says *what*: for "
-        "any fact about the system, call the tool first. Never answer a lookup from this list."
+        "Skills: load the matching one with the skill tool *before* acting. "
+        "A skill says *how*. Only a tool call says *what*. Never answer a lookup from this list."
     ]
     shown = skills[:MAX_LISTED]
     lines.extend(f"- {s.index_line()}" for s in shown)

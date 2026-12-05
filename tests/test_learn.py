@@ -258,6 +258,10 @@ class TestDurableKindValidation(unittest.TestCase):
         self.assertEqual(draft.kind, "preference")
         self.assertTrue(durable(draft, ("hauhau",)))
 
+    def test_a_session_boast_is_not_a_memory(self) -> None:
+        text = "The session successfully extracted the short, long, and core memory based on the requested queries."
+        self.assertFalse(durable(Draft("episodic", text), ("hauhau", "johan")))
+
     def test_a_service_name_alone_is_not_durable_knowledge(self) -> None:
         for text in (
             "Ran the tests with pytest and they passed.",

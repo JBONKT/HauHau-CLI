@@ -20,8 +20,8 @@ och ska kompletteras, inte dupliceras.
 
 | Källa | Används för |
 |---|---|
-| `web_search` / webbsidor | modeller, artikelnummer, priser, metoder |
-| Repo-dokumenten (`*.md` i /Users/johan/HauHau-CLI) | det som redan är verifierat |
+| `web_fetch` mot en sök-URL, sedan `open` om sidan är en bot-vägg | modeller, artikelnummer, priser, metoder |
+| Repo-dokumenten (`*.md` i /Users/johan/Documents/hauhau-cli) | det som redan är verifierat |
 | `shell`: `man`, `--help`, `defaults read`, `system_profiler` | lokal sanning |
 | Johans egna uppgifter (bil, klass, verktyg) | det som gäller hans fall |
 | `rag_query` | vad du lärt dig tidigare |

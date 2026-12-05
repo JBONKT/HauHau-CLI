@@ -23,9 +23,9 @@ Present: `grep`, `find`, `mdfind`, `mdls`, `jq`, `trash`, `lsof`, `nc`, `dig`,
 | File by name, whole disk (Spotlight) | `mdfind -onlyin ~ 'kMDItemFSName == "pyproject.toml"'` |
 | Recently modified docs | `mdfind -onlyin ~/Documents 'kMDItemFSName == "*.md" && kMDItemFSContentChangeDate >= $time.today(-7)'` |
 | Metadata of one file | `mdls -name kMDItemContentType -name kMDItemFSSize ~/.zshrc` |
-| Text in a repo (always scope it) | `grep -rn --include='*.py' 'pattern' /Users/johan/HauHau-CLI` |
-| Filenames under a tree | `find /Users/johan/HauHau-CLI -name '*.toml' -maxdepth 2` |
-| Newest 10 files in a dir | `ls -lt /Users/johan/HauHau-CLI \| head -11` |
+| Text in a repo (always scope it) | `grep -rn --include='*.py' 'pattern' /Users/johan/Documents/hauhau-cli` |
+| Filenames under a tree | `find /Users/johan/Documents/hauhau-cli -name '*.toml' -maxdepth 2` |
+| Newest 10 files in a dir | `ls -lt /Users/johan/Documents/hauhau-cli \| head -11` |
 
 `mdfind` is fast and indexed; it misses files created seconds ago and anything under
 `~/Library` some of the time. `find` is exact but slow - **never** start it at

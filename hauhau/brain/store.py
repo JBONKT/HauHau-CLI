@@ -21,6 +21,7 @@ from functools import wraps
 from pathlib import Path
 
 from ..util import jaccard, norm_hash, normalize, tokens_of
+from .consolidate import consolidate
 
 
 def _locked(method):
@@ -64,7 +65,10 @@ CREATE TABLE IF NOT EXISTS memories (
     uses         INTEGER NOT NULL DEFAULT 0,
     created_at   REAL    NOT NULL,
     last_used_at REAL    NOT NULL,
-    embedding    BLOB
+    embedding    BLOB,
+    tier         TEXT    NOT NULL DEFAULT 'short',
+    valid_to     REAL,
+    supersedes   INTEGER
 );
 CREATE INDEX IF NOT EXISTS idx_memories_hash ON memories(norm_hash);
 CREATE INDEX IF NOT EXISTS idx_memories_kind ON memories(kind);
@@ -298,6 +302,15 @@ def _mergeable(
     return len(short_tokens) >= 3 and short_tokens <= long_tokens
 
 
+def _negation_conflict(new_tokens: set[str], old_tokens: set[str], jaccard_min: float) -> bool:
+    """The same sentence with the negation flipped is a correction, not a second fact."""
+    if not new_tokens or not old_tokens:
+        return False
+    if bool(new_tokens & _NEGATIONS) == bool(old_tokens & _NEGATIONS):
+        return False
+    return jaccard(new_tokens, old_tokens) >= jaccard_min
+
+
 def _merge_tags(old: str, new: str, limit: int = 400) -> str:
     """Union of two tag lists, trimmed at a tag boundary.
 
@@ -399,6 +412,9 @@ class MemoryStore:
                 # have added them - so the store stayed broken for good.
                 self._add_columns()
                 self.db.executescript(SCHEMA)
+                # Corrections are supersedes on the new row. The link table
+                # only ever pointed at a closed row, so the hop returned nothing.
+                self.db.execute("DROP TABLE IF EXISTS memory_links")
                 self._ready = True
             except sqlite3.OperationalError:
                 self._ready = False
@@ -486,6 +502,9 @@ class MemoryStore:
             "created_at": "REAL NOT NULL DEFAULT 0",
             "last_used_at": "REAL NOT NULL DEFAULT 0",
             "embedding": "BLOB",
+            "tier": "TEXT NOT NULL DEFAULT 'short'",
+            "valid_to": "REAL",
+            "supersedes": "INTEGER",
         }
         for name, decl in wanted.items():
             if name not in cols:
@@ -541,8 +560,6 @@ class MemoryStore:
             pass
         self.db.close()
 
-        self.db.close()
-
     # --- writes --------------------------------------------------------
     def _bump(self, row_id: int, now: float, new_text: str | None = None, new_tags: str = "") -> None:
         """Record a reuse. When ``new_text`` is a richer phrasing, adopt it."""
@@ -576,6 +593,9 @@ class MemoryStore:
         tags: str = "",
         importance: float = 0.5,
         embedding: list[float] | None = None,
+        replaces: int | None = None,
+        merge: bool = True,
+        commit: bool = True,
     ) -> tuple[int, bool]:
         """Store a memory. Returns (id, created); near-duplicates are merged."""
         # A memory is injected into the system prompt as one line, so control
@@ -602,12 +622,15 @@ class MemoryStore:
         candidates = tokens_of(text)
         new_numbers = _numbers(text)
         new_artifacts = _artifacts(text)
+        conflicts: list[int] = []
         # Non-Latin text has no [a-z0-9_] token: dividing by zero here crashed
         # every write after the first for a user writing in Russian or Chinese.
-        if candidates:
+        if merge and candidates:
             for cand in self.db.execute(
-                "SELECT id, text FROM memories ORDER BY last_used_at DESC LIMIT 400"
+                "SELECT id, text, valid_to FROM memories ORDER BY last_used_at DESC LIMIT 400"
             ):
+                if cand["valid_to"]:
+                    continue
                 other = tokens_of(cand["text"])
                 if not other:
                     continue
@@ -615,6 +638,9 @@ class MemoryStore:
                 # catches the same fact with an extra clause. Both are overridden
                 # by the numbers: "port 5432" and "port 5433" differ.
                 if not _numbers_agree(new_numbers, _numbers(cand["text"])):
+                    continue
+                if _negation_conflict(candidates, other, self.dedupe_jaccard):
+                    conflicts.append(int(cand["id"]))
                     continue
                 if _mergeable(
                     text, candidates, cand["text"], other,
@@ -631,10 +657,61 @@ class MemoryStore:
             (kind, text, tags, digest, max(0.0, min(1.0, importance)), now, now,
              _pack(embedding) if embedding else None),
         )
-        self.db.commit()
+        new_id = int(cur.lastrowid)
+        if replaces:
+            conflicts.append(int(replaces))
+        for old in dict.fromkeys(conflicts):
+            if old == new_id:
+                continue
+            self._invalidate(old, now)
+        if conflicts:
+            # The new row is the one that replaces the old. The column name
+            # means that, so the id stored here is the closed row, not this one.
+            self.db.execute(
+                "UPDATE memories SET supersedes = ? WHERE id = ?",
+                (conflicts[0], new_id),
+            )
+        if commit:
+            self.db.commit()
         if self.audit:
-            self.audit.log("mem.write", id=int(cur.lastrowid), kind=kind, chars=len(text))
-        return int(cur.lastrowid), True
+            self.audit.log("mem.write", id=new_id, kind=kind, chars=len(text))
+        return new_id, True
+
+    def _invalidate(self, row_id: int, now: float) -> None:
+        """Hide a row without deleting it. Search skips it. The file of a long note stays."""
+        self.db.execute(
+            "UPDATE memories SET valid_to = ? WHERE id = ? AND valid_to IS NULL",
+            (now, row_id),
+        )
+
+    @_locked
+    def set_embedding(self, row_id: int, embedding: list[float] | None) -> None:
+        self.db.execute(
+            "UPDATE memories SET embedding = ? WHERE id = ?",
+            (_pack(embedding) if embedding else None, row_id),
+        )
+        self.db.commit()
+
+    @_locked
+    def promote(self, row_id: int) -> dict | None:
+        """Move a live row to long-term. Decay no longer applies. Prune will not delete it."""
+        row = self.db.execute(
+            "SELECT id, kind, text, tags FROM memories WHERE id = ? AND valid_to IS NULL",
+            (row_id,),
+        ).fetchone()
+        if row is None:
+            return None
+        self.db.execute("UPDATE memories SET tier = 'long' WHERE id = ?", (row_id,))
+        self.db.commit()
+        return {"id": int(row["id"]), "kind": row["kind"], "text": row["text"], "tags": row["tags"]}
+
+    @_locked
+    def sleep(self) -> list[dict]:
+        """Fold three or more similar short episodes into one long semantic note.
+
+        The caller writes the markdown file. This returns the new rows.
+        """
+        return consolidate(self)
 
     @_locked
     def forget(self, row_id: int) -> bool:
@@ -663,6 +740,7 @@ class MemoryStore:
         query_embedding: list[float] | None = None,
         kinds: list[str] | None = None,
         record_use: bool = True,
+        tier: str = "short",
     ) -> list[Hit]:
         """Rank memories for ``query``.
 
@@ -679,11 +757,20 @@ class MemoryStore:
         expr = _match_expr(query)
         if expr:
             try:
-                rows = self.db.execute(
-                    "SELECT rowid AS id, bm25(memories_fts) AS rank FROM memories_fts "
-                    "WHERE memories_fts MATCH ? ORDER BY rank LIMIT 64",
-                    (expr,),
-                ).fetchall()
+                # Closed rows stay in the FTS index. Taking the top 64 before
+                # dropping them let a corrected fact fill the window and hide
+                # the live row. The tier filter belongs here for the same reason.
+                sql = (
+                    "SELECT memories_fts.rowid AS id, bm25(memories_fts) AS rank "
+                    "FROM memories_fts JOIN memories ON memories.id = memories_fts.rowid "
+                    "WHERE memories_fts MATCH ? AND memories.valid_to IS NULL"
+                )
+                params: list = [expr]
+                if tier in ("short", "long"):
+                    sql += " AND memories.tier = ?"
+                    params.append(tier)
+                sql += " ORDER BY rank LIMIT 64"
+                rows = self.db.execute(sql, params).fetchall()
             except sqlite3.OperationalError:
                 rows = []
             if rows:
@@ -696,7 +783,12 @@ class MemoryStore:
                     base[int(r["id"])] = 1.0 - 0.5 * ((r["rank"] - best) / spread)
 
         if query_embedding:
-            for r in self.db.execute("SELECT id, embedding FROM memories WHERE embedding IS NOT NULL"):
+            vector_sql = "SELECT id, embedding FROM memories WHERE embedding IS NOT NULL AND valid_to IS NULL"
+            vector_params: tuple = ()
+            if tier in ("short", "long"):
+                vector_sql += " AND tier = ?"
+                vector_params = (tier,)
+            for r in self.db.execute(vector_sql, vector_params):
                 try:
                     vector = _unpack(r["embedding"])
                 except (ValueError, TypeError):
@@ -714,13 +806,21 @@ class MemoryStore:
         hits: list[Hit] = []
         placeholders = ",".join("?" * len(base))
         sql = (
-            "SELECT id, kind, text, tags, importance, uses, created_at, last_used_at "
+            "SELECT id, kind, text, tags, importance, uses, created_at, last_used_at, "
+            "tier, valid_to "
             f"FROM memories WHERE id IN ({placeholders})"
         )
         for r in self.db.execute(sql, tuple(base)):
+            if r["valid_to"]:
+                continue
+            row_tier = r["tier"] or "short"
+            if tier in ("short", "long") and row_tier != tier:
+                continue
             if kinds and r["kind"] not in kinds:
                 continue
-            decay = self._decay(r["created_at"], r["last_used_at"], now)
+            # Long-term notes are evergreen: decay would hide a fact that was
+            # filed so it would still be there next year.
+            decay = 1.0 if row_tier == "long" else self._decay(r["created_at"], r["last_used_at"], now)
             # Both factors are <= 1.0, so the score stays within 0..1 and /mem
             # never shows a "perfect" match as 1.23. Importance nudges the rank
             # by at most 20% - clamped here too, because rows written before the
@@ -856,8 +956,12 @@ class MemoryStore:
         """Drop stale, never-reused memories. Returns the number removed."""
         now = time.time()
         doomed = []
-        for r in self.db.execute("SELECT id, created_at, last_used_at, importance, uses FROM memories"):
+        for r in self.db.execute(
+            "SELECT id, created_at, last_used_at, importance, uses, tier FROM memories"
+        ):
             if r["uses"] >= keep_uses:
+                continue
+            if (r["tier"] or "short") == "long":
                 continue
             weight = self._decay(r["created_at"], r["last_used_at"], now) * r["importance"]
             if weight < min_weight:
@@ -874,10 +978,23 @@ class MemoryStore:
         total = sum(counts.values())
         with_vec = self.db.execute(
             "SELECT COUNT(*) AS n FROM memories WHERE embedding IS NOT NULL").fetchone()["n"]
+        live = "valid_to IS NULL"
+        short = self.db.execute(
+            f"SELECT COUNT(*) AS n FROM memories WHERE {live} AND tier = 'short'"
+        ).fetchone()["n"]
+        long = self.db.execute(
+            f"SELECT COUNT(*) AS n FROM memories WHERE {live} AND tier = 'long'"
+        ).fetchone()["n"]
+        closed = self.db.execute(
+            "SELECT COUNT(*) AS n FROM memories WHERE valid_to IS NOT NULL"
+        ).fetchone()["n"]
         return {
             "total": total,
             "by_kind": counts,
             "with_embeddings": with_vec,
+            "short": int(short),
+            "long": int(long),
+            "closed": int(closed),
             "db": str(self.path),
             "db_bytes": self.path.stat().st_size if self.path.exists() else 0,
         }

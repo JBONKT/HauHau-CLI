@@ -17,6 +17,7 @@ import os
 import re
 import tempfile
 import time
+import urllib.parse
 from pathlib import Path
 from typing import Any
 
@@ -49,7 +50,9 @@ Work independently, and ask only as a last resort.
   it, finish, then record it with note_lesson.
 - Never put a command in a code block. A fenced ```bash block is a command you
   declined to run, and the user has to copy it - call the shell tool with the same
-  string instead. Write a block only when the user asked for a snippet to keep."""
+  string instead. Write a block only when the user asked for a snippet to keep.
+- A greeting (hello, hej, yo) is not a task. Answer it in one line. Do not invent
+  work, and never write stdout, stderr, or a JSON tool result yourself."""
 
 
 # A bare cue carries no task, so there is nothing to ask about: the next step has
@@ -66,6 +69,10 @@ changes a shared system unless the user asked for it. Choose the next step that 
 the work forward without one of those."""
 
 
+NUDGE_QUOTE = (
+    "Your answer does not contain the tool result. Copy one sentence from that result. "
+    "Do not paraphrase it and do not store it."
+)
 NUDGE_AMBIGUOUS = (
     "You asked the user a question instead of acting. Do not ask again. Choose the most likely "
     "reading of their request, carry it out with tools now, and state the assumption in one line. "
@@ -84,6 +91,9 @@ NUDGE_STUCK = (
 NUDGE_CALL = (
     "You wrote the tool call out as JSON text instead of making the call, so nothing ran. "
     "Emit it as a real tool call now, with the same arguments."
+)
+NUDGE_GREET = (
+    "The user only said hello. Answer in one line and stop. Do not add a result or a task."
 )
 NUDGE_DECIDE = (
     "You asked permission for work you already know how to do. Do it now with tools and report "
@@ -193,6 +203,74 @@ def offers_to_act(text: str) -> bool:
     return any(phrase in last for phrase in _OFFER)
 
 
+_GREETINGS = frozenset(
+    {
+        "hi",
+        "hello",
+        "hey",
+        "hej",
+        "yo",
+        "tjena",
+        "tja",
+        "halla",
+        "hallå",
+        "sup",
+        "what's up",
+        "whats up",
+        "good morning",
+        "god morgon",
+    }
+)
+_GREET_START = frozenset({"hi", "hello", "hey", "hej", "yo", "tjena", "tja", "halla", "hallå"})
+
+
+def is_greeting(text: str) -> bool:
+    """Whether the user only said hello. That is not a request to go and act."""
+    words = re.findall(r"[^\W_]+", (text or "").casefold())
+    if not words or len(words) > 4:
+        return False
+    phrase = " ".join(words)
+    if phrase in _GREETINGS:
+        return True
+    return words[0] in _GREET_START and len(words) <= 2
+
+
+_CITE = ("hitta inte", "du såg", "citera", "quote", "en mening", "exakt")
+
+
+def _flat(value: str) -> str:
+    return " ".join((value or "").replace("-", " ").casefold().split())
+
+
+def cites_tool(answer: str, tool_text: str) -> bool:
+    """Whether the answer repeats a real stretch of the tool output.
+
+    A copied line counts even when it is a version (``ProductVersion: 27.2.1``).
+    Word windows still catch one sentence taken from a longer line.
+    """
+    folded = _flat(answer)
+    if not folded:
+        return False
+    for line in (tool_text or "").splitlines():
+        piece = _flat(line)
+        if len(piece) >= 8 and piece in folded:
+            return True
+    skip = {"the", "and", "for", "with", "from", "that", "this"}
+
+    def words_of(value: str) -> list[str]:
+        return [
+            word
+            for word in re.findall(r"[^\W_]+", (value or "").replace("-", " ").casefold())
+            if len(word) > 2 and word not in skip
+        ]
+
+    words = words_of(tool_text)
+    if len(words) < 4:
+        return False
+    folded_words = " ".join(words_of(answer))
+    return any(" ".join(words[index : index + 4]) in folded_words for index in range(len(words) - 3))
+
+
 def is_continue_cue(text: str) -> bool:
     """Whether the user only told the agent to keep going."""
     words = re.findall(r"[^\W_]+", (text or "").casefold())
@@ -211,6 +289,7 @@ _COMMAND_WORDS = """
     ln ls lsof make md5 mdfind mdls mkdir mount mv netstat node npm open patch pbpaste
     pbcopy perl pgrep ping pip pkill pmset ps pytest python python3 readlink rm rsync
     scp sed sh sleep sort source ssh stat sudo sw_vers sysctl system_profiler tail
+    hostname
     tar tee top touch tr uname unzip vi wc wget which whoami xargs xattr yq zip
 """
 
@@ -271,6 +350,19 @@ _CALL_NAME_KEY = re.compile(r'["\'](?:tool_name|name|tool)["\']\s*:\s*["\']', re
 _CALL_ARG_KEY = re.compile(r'["\'](?:params|arguments|args|parameters)["\']\s*:', re.IGNORECASE)
 
 
+_CHECKLIST = re.compile(r"(?im)\b(?:job|jobb)\s+(start|next|note|done)\b")
+
+
+def narrates_checklist(text: str) -> bool:
+    """A written procedure, not a one-line answer such as ``Jobb klart.``
+
+    ``Job start`` is the model describing the tool instead of calling it.
+    A single ``Jobb klart.`` is the answer and must not spend another step.
+    """
+    hits = [match.group(1).casefold() for match in _CHECKLIST.finditer(text or "")]
+    return "start" in hits or len(hits) >= 2
+
+
 def written_instead_of_called(text: str) -> bool:
     """Whether the reply spelled a tool call out as JSON instead of making one.
 
@@ -282,6 +374,85 @@ def written_instead_of_called(text: str) -> bool:
         if _CALL_NAME_KEY.search(code) and _CALL_ARG_KEY.search(code):
             return True
     return False
+
+
+_RESULT_KEYS = frozenset({"stdout", "stderr", "output", "result", "exit", "exit_code"})
+_CALL_META = frozenset({"tool", "name", "tool_name", *_RESULT_KEYS})
+
+
+def _json_calls(
+    text: str, known: set[str]
+) -> tuple[tuple[str, dict[str, Any]] | None, tuple[str, dict[str, Any]] | None]:
+    """The first fake result and the first real call in one scan of the text.
+
+    A blob with stdout is a result the model invented. A blob without one is
+    the call it should have made. They used to be two copies of this loop.
+    """
+    fake: tuple[str, dict[str, Any]] | None = None
+    plain: tuple[str, dict[str, Any]] | None = None
+    for match in re.finditer(r"\{[^{}]+\}", text or "", re.S):
+        try:
+            payload = json.loads(match.group(0))
+        except json.JSONDecodeError:
+            continue
+        if not isinstance(payload, dict):
+            continue
+        name = str(payload.get("tool") or payload.get("name") or payload.get("tool_name") or "")
+        if name not in known:
+            continue
+        nested = payload.get("arguments") or payload.get("params") or payload.get("args")
+        if isinstance(nested, dict):
+            args = {str(key): value for key, value in nested.items()}
+        else:
+            args = {str(key): value for key, value in payload.items() if str(key) not in _CALL_META}
+        if not args or not any(str(value).strip() for value in args.values()):
+            continue
+        if any(key in payload for key in _RESULT_KEYS):
+            if fake is None:
+                fake = (name, args)
+        elif plain is None:
+            plain = (name, args)
+        if fake is not None and plain is not None:
+            break
+    return fake, plain
+
+
+def written_shell_line(text: str, known: set[str]) -> tuple[str, dict[str, Any]] | None:
+    """``shell ls`` written as a sentence instead of a tool call.
+
+    Only a line whose first word is ``shell`` and whose next word is a command.
+    ``shell is a tool`` stays prose.
+    """
+    def as_call(rest: str) -> tuple[str, dict[str, Any]] | None:
+        if "shell" not in known:
+            return None
+        command = rest.strip().strip("`").rstrip(".,;:")
+        if not command:
+            return None
+        verb = command.split()[0].casefold().lstrip("$")
+        if verb not in _COMMANDS and not verb.startswith(("/", ".", "-")) and "." not in verb:
+            return None
+        return "shell", {"cmd": command}
+
+    line = " ".join((text or "").strip().split())
+    # "shell:ls /path" has no space after the colon, so the first word is not "shell".
+    glued = re.match(r"(?i)shell:\s*(\S.*)", line)
+    if glued is not None:
+        found = as_call(glued.group(1))
+        if found is not None:
+            return found
+    if " " in line:
+        name, rest = line.split(" ", 1)
+        # "shell: ls" is the same call as "shell ls". The colon is not part of the name.
+        if name.rstrip(":").casefold() == "shell":
+            found = as_call(rest)
+            if found is not None:
+                return found
+    # The command can sit inside a sentence: `shell hostname`.
+    match = re.search(r"\bshell:?\s+`?([^\n`]+)`?", text or "", re.IGNORECASE)
+    if match is not None:
+        return as_call(match.group(1))
+    return None
 
 
 _TEXT_CALL = re.compile(
@@ -320,6 +491,78 @@ def parse_written_call(text: str, known: set[str]) -> tuple[str, dict[str, Any]]
     if not args or not any(str(value).strip() for value in args.values()):
         return None
     return match.group("name"), args
+
+
+_SEARCH_ALIASES = frozenset({"webbsok", "web_search", "google", "duckduckgo"})
+
+
+def _as_web_fetch(name: str, args: dict[str, Any], known: set[str]) -> tuple[str, dict[str, Any]] | None:
+    """A written search is a ``web_fetch`` of a Google URL unless one was given."""
+    if "web_fetch" not in known or name not in _SEARCH_ALIASES | {"web_fetch"}:
+        return None
+    url = str(args.get("url") or args.get("q") or args.get("query") or "").strip()
+    if not url:
+        return None
+    if not url.startswith(("http://", "https://")):
+        url = "https://www.google.com/search?q=" + urllib.parse.quote_plus(url) + "&hl=sv"
+    return "web_fetch", {"url": url}
+
+
+# A review the program inserts is a tool result. The same shape written by the
+# model ("ralph: class: unknown") is the model narrating that review. A line
+# that is only "ralph:" stays: that marker introduces a call written as JSON.
+_REVIEW_SCRIPT = re.compile(r"^ralph:\s+\S", re.IGNORECASE)
+
+
+def strip_review_script(text: str) -> str:
+    """Drop model lines that imitate a program review. Keep the answer under them."""
+    kept = [line for line in (text or "").split("\n") if not _REVIEW_SCRIPT.match(line.lstrip())]
+    return "\n".join(kept).strip()
+
+
+class _ReviewScriptGate:
+    """Hide those lines while they stream, so the chat never shows the script."""
+
+    def __init__(self, emit: Any) -> None:
+        self._emit = emit
+        self._buf = ""
+
+    def __call__(self, text: str) -> None:
+        self._buf += text
+        while "\n" in self._buf:
+            line, self._buf = self._buf.split("\n", 1)
+            if not _REVIEW_SCRIPT.match(line.lstrip()):
+                self._emit(line + "\n")
+
+    def flush(self) -> None:
+        if self._buf and not _REVIEW_SCRIPT.match(self._buf.lstrip()):
+            self._emit(self._buf)
+        self._buf = ""
+
+
+def recover_written_call(text: str, known: set[str]) -> tuple[str, dict[str, Any], str] | None:
+    """The call the model wrote as text, and which parser found it.
+
+    Order is the order the loop used to try them in: Gemma markup, a blob that
+    includes a fake stdout, a blob that is only the call, then ``shell ls``.
+    The kind is what the status line is chosen from.
+    """
+    gemma = parse_written_call(text, known | _SEARCH_ALIASES)
+    if gemma is not None:
+        fetched = _as_web_fetch(gemma[0], gemma[1], known)
+        if fetched is not None:
+            return fetched[0], fetched[1], "gemma"
+        if gemma[0] in known:
+            return gemma[0], gemma[1], "gemma"
+    fake, plain = _json_calls(text, known)
+    if fake is not None:
+        return fake[0], fake[1], "fake"
+    if plain is not None:
+        return plain[0], plain[1], "json"
+    shell = written_shell_line(text, known)
+    if shell is not None:
+        return shell[0], shell[1], "shell"
+    return None
 
 
 def says_it_cannot(text: str) -> bool:
@@ -429,6 +672,10 @@ class Agent:
             if is_continue_cue(query):
                 parts.append(("self-direction", SELF_DIRECTION.format(cue=query.strip())))
         if self.brain is not None and self.cfg.brain.enabled:
+            core_fn = getattr(self.brain, "core_block", None)
+            core = core_fn() if core_fn is not None else ""
+            if core:
+                parts.append(("core", core))
             block = self._memory_context(query)
             if block:
                 # Memory content can originate from ingested web/mail/chat text;
@@ -609,18 +856,36 @@ class Agent:
                     self._execute(call, truncated=truncated, remaining=calls[position + 1 :])
                 continue
             text = completion.content.strip()
-            recovered = parse_written_call(text, set(self.registry.names())) if text else None
-            if recovered is not None:
-                name, args = recovered
-                self.ui.status(f"ran {name} from a call the model wrote as text")
-                call = ToolCall(id=f"text_{len(self.messages)}", name=name, arguments=json.dumps(args))
+            names = set(self.registry.names())
+            recovered = recover_written_call(text, names) if text else None
+            # Gemma markup is recovered even after a tool has run: that is the
+            # path where the template dropped the call into content. A JSON blob
+            # or a ``shell ls`` line after a real tool is the model quoting it.
+            if recovered is not None and (recovered[2] == "gemma" or not self._tool_ran):
+                name, args, kind = recovered
+                self.ui.status(
+                    {
+                        "gemma": f"ran {name} from a call the model wrote as text",
+                        "fake": f"that {name} output was not from a tool — running it",
+                        "json": f"ran {name} from JSON the model wrote as text",
+                        "shell": f"ran {name} from JSON the model wrote as text",
+                    }[kind]
+                )
+                call = ToolCall(id=f"{kind}_{len(self.messages)}", name=name, arguments=json.dumps(args))
+                if kind != "gemma":
+                    completion.content = ""
                 completion.tool_calls = [call]
                 self._record_assistant(completion)
-                self._execute(call, truncated=completion.finish_reason == "length")
+                if kind == "gemma":
+                    self._execute(call, truncated=completion.finish_reason == "length")
+                else:
+                    self._execute(call)
                 continue
+            shown = strip_review_script(text)
+            text = shown
             self.messages.append({"role": "assistant", "content": text})
             self._warn_if_truncated(completion)
-            if self._nudge_needed(text):
+            if self._nudge_needed(text, user_text):
                 continue
             return text
 
@@ -643,7 +908,7 @@ class Agent:
         self._warn_if_truncated(completion)
         return text
 
-    def _nudge_needed(self, text: str) -> bool:
+    def _nudge_needed(self, text: str, user_text: str = "") -> bool:
         """Whether to spend one more step instead of handing the turn back.
 
         A small model answers "vill du att jag kollar diskarna?" or "det kan jag
@@ -661,8 +926,12 @@ class Agent:
         if self.nudges_this_turn >= 2:
             return False
         reason: str | None = None
-        if written_instead_of_called(text):
+        if written_instead_of_called(text) or (narrates_checklist(text) and not self._tool_ran):
             reason = NUDGE_CALL
+        elif is_greeting(user_text) and len([part for part in re.split(r"[.!?]+", text or "") if part.strip()]) > 1:
+            reason = NUDGE_GREET
+        elif self._must_quote(user_text) and self._tool_ran and not cites_tool(text, self._last_tool_text()):
+            reason = NUDGE_QUOTE
         elif says_it_cannot(text) and not self._tool_ran:
             # "kan inte" only means the model is giving up while nothing has been
             # tried. Once a tool has run, the same words are usually quoted
@@ -672,9 +941,9 @@ class Agent:
             reason = NUDGE_STUCK
         elif commands_to_run(text):
             reason = NUDGE_ACT
-        elif asks_instead_of_acting(text):
+        elif asks_instead_of_acting(text) and not is_greeting(user_text):
             reason = NUDGE_AMBIGUOUS
-        elif not self._tool_ran and offers_to_act(text):
+        elif not self._tool_ran and offers_to_act(text) and not is_greeting(user_text):
             # Nothing has been done yet and the model is asking whether to do it.
             # Once a tool has run the same question is about extra scope, and the
             # user is the one who decides that.
@@ -692,6 +961,8 @@ class Agent:
                     NUDGE_ACT: "act",
                     NUDGE_DECIDE: "decide",
                     NUDGE_CALL: "call",
+                    NUDGE_GREET: "greet",
+                    NUDGE_QUOTE: "quote",
                 }.get(
                     reason, "ambiguous"
                 ),
@@ -704,9 +975,21 @@ class Agent:
                 NUDGE_ACT: "not handing it over - running it myself",
                 NUDGE_DECIDE: "not asking permission - doing it",
                 NUDGE_CALL: "that was text, not a call - asking for the real one",
+                NUDGE_GREET: "a greeting is one line",
+                NUDGE_QUOTE: "that was a paraphrase - quoting the tool result",
             }.get(reason, "not asking - working out what was meant and doing it")
         )
         return True
+
+    def _must_quote(self, user_text: str) -> bool:
+        folded = (user_text or "").casefold()
+        return any(cue in folded for cue in _CITE)
+
+    def _last_tool_text(self) -> str:
+        for message in reversed(self.messages):
+            if message.get("role") == "tool":
+                return str(message.get("content") or "")
+        return ""
 
     def _warn_if_truncated(self, completion: Completion) -> None:
         """Never let a cut-off answer look complete."""
@@ -719,6 +1002,7 @@ class Agent:
     def _chat(self, query: str, with_tools: bool, stream: bool) -> Completion:
         messages, tools = self._request(query, with_tools)
         g = self.cfg.generation
+        gate = _ReviewScriptGate(self.ui.token)
         completion = self.client.chat(
             messages,
             tools,
@@ -727,9 +1011,10 @@ class Agent:
             temperature=g.temperature,
             top_p=g.top_p,
             max_tokens=g.max_tokens,
-            on_token=self.ui.token,
+            on_token=gate,
             on_reasoning=self.ui.reasoning,
         )
+        gate.flush()
         self.last_completion = completion
         self._turn_usage.prompt_tokens += completion.usage.prompt_tokens
         self._turn_usage.completion_tokens += completion.usage.completion_tokens
@@ -833,22 +1118,6 @@ class Agent:
             return fail(f"{call.name} returned {type(result).__name__}, not a ToolResult")
         return result
 
-    def _remember_failure(self, tool: str, kind: str, note: str) -> None:
-        """One procedural memory per new failure class, unless learning is paused."""
-        if self.ralph.paused or self.brain is None or not getattr(self.cfg.brain, "enabled", False):
-            return
-        if not hasattr(self.brain, "remember"):
-            return
-        try:
-            self.brain.remember(
-                "procedural",
-                f"{tool} failed ({kind}). {note}"[:240],
-                tags="ralph,error",
-                importance=0.4,
-            )
-        except Exception:
-            return
-
     def _append_tool_result(self, call, result: ToolResult) -> None:
         if result.ok:
             self._tool_ran = True
@@ -860,8 +1129,6 @@ class Agent:
             if verdict.note and verdict.note not in result.content:
                 result.content = f"{result.content}\n{verdict.note}"
             self.ui.status(verdict.note)
-            if verdict.attempts == 1:
-                self._remember_failure(call.name, verdict.kind, verdict.note)
         self.messages.append(
             {
                 "role": "tool",

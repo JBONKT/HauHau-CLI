@@ -42,7 +42,7 @@ genom att prova många saker på en gång.
 ## Repo-fakta som ofta är orsaken
 
 - Interpreter: **`.venv/bin/python`** — aldrig `python3` på PATH.
-- Repo: `/Users/johan/HauHau-CLI`. Data: `~/.hauhau`.
+- Repo: `/Users/johan/Documents/hauhau-cli`. Data: `~/.hauhau`.
 - Lint/kontroll: `ruff check hauhau tests scripts`, `unittest discover -s tests -t . -q`,
   `scripts/screen_ui_check.py`, `scripts/tui_check.py`.
 - Källfiler kan vara **mid-write** av boten själv: mtime senaste två minuterna +

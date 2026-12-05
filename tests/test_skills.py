@@ -126,7 +126,10 @@ class TestAgentPrompt(unittest.TestCase):
     def test_the_system_prompt_lists_the_skills(self) -> None:
         skill = parse_skill(MD, Path("/skills/test-skill/SKILL.md"))
         prompt = self._agent([skill]).system_prompt("hi")
-        self.assertIn("Skills: procedures installed on this machine", prompt)
+        # The header says how to load a skill, and that the index is no answer
+        # source: both halves were measured, so both are pinned.
+        self.assertIn("load the matching one with the skill tool *before* acting", prompt)
+        self.assertIn("Never answer a lookup from this list", prompt)
         self.assertIn("- test-skill:", prompt)
 
     def test_no_skills_means_no_block(self) -> None:
@@ -446,14 +449,14 @@ class TestPromptBlock(unittest.TestCase):
         self.assertTrue(head.endswith("Alphabetisation"), head)
 
     def test_the_whole_installed_index_stays_within_budget(self) -> None:
-        """~600 prompt tokens for 27 skills; more than that cost /eval 7 points."""
+        """~2000 prompt tokens, enough for 80 one-line skills. Full descriptions cost /eval."""
         cfg = Config()
         cfg.tools.workspace = str(Path(__file__).resolve().parents[1])
         skills, _ = discover(skill_dirs(cfg))
         self.assertGreaterEqual(len(skills), 4, "discovery returned nothing to budget")
         block = prompt_block(skills)
         self.assertGreater(len(block.splitlines()), 4, block)
-        self.assertLessEqual(len(block), 2500, f"index is {len(block)} chars for {len(skills)} skills")
+        self.assertLessEqual(len(block), 8000, f"index is {len(block)} chars for {len(skills)} skills")
         for line in block.splitlines():
             self.assertLessEqual(len(line), 260 if line.startswith("Skills:") else INDEX_LINE_CHARS + 6)
 
