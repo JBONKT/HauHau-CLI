@@ -108,7 +108,7 @@ def applescript_for(tty: str, text: str) -> str:
         "    repeat with i from 1 to (count of tabs of window w)\n"
         f'      if (tty of tab i of window w) is "{tty}" then\n'
         f'        do script "{safe}" in tab i of window w\n'
-        "        return \"pushed\"\n"
+        '        return "pushed"\n'
         "      end if\n"
         "    end repeat\n"
         "  end repeat\n"
@@ -121,9 +121,7 @@ def deliver(tty: str, text: str) -> str:
     osascript = shutil.which("osascript")
     if osascript is None:
         return "osascript is not available on this platform"
-    done = subprocess.run(
-        [osascript, "-e", applescript_for(tty, text)], capture_output=True, text=True, check=False
-    )
+    done = subprocess.run([osascript, "-e", applescript_for(tty, text)], capture_output=True, text=True, check=False)
     if done.returncode != 0:
         return f"osascript failed: {done.stderr.strip() or done.stdout.strip()}"
     if done.stdout.strip() != "pushed":
@@ -188,8 +186,14 @@ def main(argv: list[str] | None = None) -> int:
     with NUDGE_LOG.open("a", encoding="utf-8") as out:
         out.write(
             json.dumps(
-                {"ts": now, "iso": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now)),
-                 "pid": pid, "tty": tty, "text": args.text, "quiet_seconds": round(quiet)}
+                {
+                    "ts": now,
+                    "iso": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now)),
+                    "pid": pid,
+                    "tty": tty,
+                    "text": args.text,
+                    "quiet_seconds": round(quiet),
+                }
             )
             + "\n"
         )

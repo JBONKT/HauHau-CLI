@@ -151,6 +151,7 @@ def _create_private(path: Path) -> None:
     with contextlib.suppress(OSError):
         os.chmod(path.parent, 0o700)
 
+
 class Journal:
     def __init__(self, path: str | Path, audit=None) -> None:
         self.path = Path(path).expanduser()
@@ -356,24 +357,17 @@ class Journal:
     def latest(self, before: float | None = None) -> Row | None:
         """The newest event at or before ``before`` (default: now)."""
         cut = time.time() if before is None else before
-        row = self.conn.execute(
-            "SELECT * FROM events WHERE ts <= ? ORDER BY ts DESC LIMIT 1", (cut,)
-        ).fetchone()
+        row = self.conn.execute("SELECT * FROM events WHERE ts <= ? ORDER BY ts DESC LIMIT 1", (cut,)).fetchone()
         return self._row(row) if row else None
 
     @_locked
     def stats(self) -> dict[str, object]:
         by_source = {
             row["source"]: row["n"]
-            for row in self.conn.execute(
-                "SELECT source, COUNT(*) AS n FROM events GROUP BY source ORDER BY source"
-            )
+            for row in self.conn.execute("SELECT source, COUNT(*) AS n FROM events GROUP BY source ORDER BY source")
         }
         newest = self.conn.execute("SELECT MAX(ts) AS ts FROM events").fetchone()["ts"]
-        cursors = {
-            row["source"]: row["cursor"]
-            for row in self.conn.execute("SELECT source, cursor FROM cursors")
-        }
+        cursors = {row["source"]: row["cursor"] for row in self.conn.execute("SELECT source, cursor FROM cursors")}
         total = self.conn.execute("SELECT COUNT(*) AS n FROM events").fetchone()["n"]
         return {"total": total, "by_source": by_source, "newest": newest, "cursors": cursors}
 

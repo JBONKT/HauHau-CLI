@@ -63,9 +63,22 @@ class WebFetchTests(unittest.TestCase):
         self.assertIn("d%C3%A4ckmaskin", url)
 
     def test_host_blocklist(self) -> None:
-        blocked = ("127.0.0.1", "2130706433", "0x7f000001", "0", "localhost", "localhost.",
-                   "169.254.169.254", "10.0.0.5", "100.64.0.1", "224.0.0.1", "::1", "fe80::1",
-                   "", "nonexistent.invalid")
+        blocked = (
+            "127.0.0.1",
+            "2130706433",
+            "0x7f000001",
+            "0",
+            "localhost",
+            "localhost.",
+            "169.254.169.254",
+            "10.0.0.5",
+            "100.64.0.1",
+            "224.0.0.1",
+            "::1",
+            "fe80::1",
+            "",
+            "nonexistent.invalid",
+        )
         for host in blocked:
             self.assertTrue(_host_is_blocked(host), host)
 
@@ -151,9 +164,7 @@ class WebFetchTests(unittest.TestCase):
             dialled.append(address)
             raise ConnectionRefusedError("test: no network in a unit test")
 
-        with mock.patch("socket.getaddrinfo", fake_getaddrinfo), mock.patch(
-            "socket.create_connection", fake_connect
-        ):
+        with mock.patch("socket.getaddrinfo", fake_getaddrinfo), mock.patch("socket.create_connection", fake_connect):
             result = self.fetch({"url": f"http://rebind.example:{self.port}/inner"})
 
         self.assertFalse(result.ok, result.content)

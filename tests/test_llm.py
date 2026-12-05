@@ -87,8 +87,11 @@ class StreamParsing(unittest.TestCase):
         result = self.parse(
             sse(
                 chunk({"content": "hi"}, "stop"),
-                {"choices": [], "usage": {"prompt_tokens": 17, "completion_tokens": 8},
-                 "timings": {"predicted_per_second": 26.7}},
+                {
+                    "choices": [],
+                    "usage": {"prompt_tokens": 17, "completion_tokens": 8},
+                    "timings": {"predicted_per_second": 26.7},
+                },
             )
         )
         self.assertEqual(result.usage.completion_tokens, 8)
@@ -102,8 +105,11 @@ class StreamParsing(unittest.TestCase):
         result = self.parse(
             sse(
                 chunk({"content": "hi"}, "stop"),
-                {"choices": [], "usage": {"prompt_tokens": 1000, "completion_tokens": 4},
-                 "timings": {"cache_n": 900, "prompt_per_second": 120.0}},
+                {
+                    "choices": [],
+                    "usage": {"prompt_tokens": 1000, "completion_tokens": 4},
+                    "timings": {"cache_n": 900, "prompt_per_second": 120.0},
+                },
             )
         )
         self.assertEqual(result.usage.cached_tokens, 900)
@@ -128,8 +134,10 @@ class RequestPayload(unittest.TestCase):
             self.payloads.append(payload or {})
             return object()
 
-        with mock.patch.object(self.client, "_request", fake_request), \
-                mock.patch.object(self.client, "_open", lambda req: FakeResponse(lines)):
+        with (
+            mock.patch.object(self.client, "_request", fake_request),
+            mock.patch.object(self.client, "_open", lambda req: FakeResponse(lines)),
+        ):
             return self.client.chat([{"role": "user", "content": "hi"}], **kwargs)
 
     def test_streaming_requests_usage(self) -> None:
@@ -138,9 +146,12 @@ class RequestPayload(unittest.TestCase):
 
     def test_non_streaming_does_not(self) -> None:
         body = {"choices": [{"message": {"content": "ok"}, "finish_reason": "stop"}]}
-        with mock.patch.object(self.client, "_request",
-                               lambda path, payload=None: self.payloads.append(payload) or object()), \
-                mock.patch.object(self.client, "_open", lambda req: FakeResponse([json.dumps(body).encode()])):
+        with (
+            mock.patch.object(
+                self.client, "_request", lambda path, payload=None: self.payloads.append(payload) or object()
+            ),
+            mock.patch.object(self.client, "_open", lambda req: FakeResponse([json.dumps(body).encode()])),
+        ):
             self.client.chat([{"role": "user", "content": "hi"}])
         self.assertNotIn("stream_options", self.payloads[0])
 
@@ -167,19 +178,23 @@ class NonStreaming(unittest.TestCase):
     def test_full_response_is_parsed(self) -> None:
         body = {
             "model": "m.gguf",
-            "choices": [{
-                "message": {
-                    "content": "done",
-                    "tool_calls": [{"id": "c1", "function": {"name": "shell", "arguments": '{"cmd":"ls"}'}}],
-                },
-                "finish_reason": "tool_calls",
-            }],
+            "choices": [
+                {
+                    "message": {
+                        "content": "done",
+                        "tool_calls": [{"id": "c1", "function": {"name": "shell", "arguments": '{"cmd":"ls"}'}}],
+                    },
+                    "finish_reason": "tool_calls",
+                }
+            ],
             "usage": {"prompt_tokens": 3, "completion_tokens": 4},
             "timings": {"predicted_per_second": 25.0, "prompt_per_second": 90.0},
         }
         client = LlamaClient("http://127.0.0.1:9")
-        with mock.patch.object(client, "_request", lambda path, payload=None: object()), \
-                mock.patch.object(client, "_open", lambda req: FakeResponse([json.dumps(body).encode()])):
+        with (
+            mock.patch.object(client, "_request", lambda path, payload=None: object()),
+            mock.patch.object(client, "_open", lambda req: FakeResponse([json.dumps(body).encode()])),
+        ):
             result = client.chat([{"role": "user", "content": "hi"}])
         self.assertEqual(result.content, "done")
         self.assertEqual(result.tool_calls[0].name, "shell")
@@ -202,6 +217,7 @@ class ToolCallArguments(unittest.TestCase):
     def test_non_object_arguments_raise(self) -> None:
         with self.assertRaises(LLMError):
             ToolCall("1", "shell", "[1,2]").parsed()
+
 
 class TestHostileStream(unittest.TestCase):
     """A 200 that is not a stream must fail, not end the turn with no answer."""
@@ -238,7 +254,6 @@ class TestBadServerUrl(unittest.TestCase):
             client.chat([{"role": "user", "content": "hej"}])
         self.assertIn("server_url", str(caught.exception))
         self.assertFalse(client.health(), "a broken URL is not a healthy backend")
-
 
 
 if __name__ == "__main__":
@@ -281,9 +296,7 @@ class TestHostilePayloads(unittest.TestCase):
 
     def test_object_arguments_become_json_text(self) -> None:
         payload = {
-            "choices": [
-                {"message": {"tool_calls": [{"function": {"name": "shell", "arguments": {"cmd": "ls"}}}]}}
-            ]
+            "choices": [{"message": {"tool_calls": [{"function": {"name": "shell", "arguments": {"cmd": "ls"}}}]}}]
         }
         call = self.client._parse_full(payload).tool_calls[0]
         self.assertEqual(call.arguments, '{"cmd": "ls"}')
@@ -379,12 +392,9 @@ class TestBrokenToolArguments(unittest.TestCase):
         messages = [
             {
                 "role": "assistant",
-                "tool_calls": [
-                    {"function": {"name": "rag_write", "arguments": '{"text": "open'}}
-                ],
+                "tool_calls": [{"function": {"name": "rag_write", "arguments": '{"text": "open'}}],
             }
         ]
         sanitize_tool_calls(messages)
         arguments = messages[0]["tool_calls"][0]["function"]["arguments"]
         self.assertIsInstance(json.loads(arguments), dict)
-

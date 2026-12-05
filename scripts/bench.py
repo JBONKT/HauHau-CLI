@@ -186,9 +186,7 @@ def bench_hot_paths(b: Bench) -> None:
     clean = "The quick brown fox jumps over the lazy dog. " * 20
     dirty = ("ok\x1b[31mred\x1b[0m\n" * 20) + "\x00\x07\x7f"
     b.record("sanitize.1k", "ms", timed(lambda: ui.sanitize(clean), repeat=200, warmup=10), "1 KB clean")
-    b.record(
-        "sanitize.escapes", "ms", timed(lambda: ui.sanitize(dirty), repeat=200, warmup=10), "1 KB with ESC/NUL"
-    )
+    b.record("sanitize.escapes", "ms", timed(lambda: ui.sanitize(dirty), repeat=200, warmup=10), "1 KB with ESC/NUL")
     big = clean * 100
     b.record("sanitize.100k", "ms", timed(lambda: ui.sanitize(big), repeat=20), "100 KB chunk")
 
@@ -376,8 +374,10 @@ def _session_load(path: Path) -> int:
     msgs = data.get("messages") or []
     ok = 0
     for msg in msgs:
-        if isinstance(msg, dict) and msg.get("role") in {"user", "assistant", "tool"} and isinstance(
-            msg.get("content"), str
+        if (
+            isinstance(msg, dict)
+            and msg.get("role") in {"user", "assistant", "tool"}
+            and isinstance(msg.get("content"), str)
         ):
             ok += 1
     return ok
@@ -386,8 +386,7 @@ def _session_load(path: Path) -> int:
 def bench_llm(b: Bench) -> None:
     client = LlamaClient("http://127.0.0.1:9", timeout=30.0)
     events = [
-        f"data: {json.dumps({'choices': [{'index': 0, 'delta': {'content': 'tok '}}]})}\n".encode()
-        for _ in range(2000)
+        f"data: {json.dumps({'choices': [{'index': 0, 'delta': {'content': 'tok '}}]})}\n".encode() for _ in range(2000)
     ]
     events.append(b"data: [DONE]\n")
 
@@ -428,6 +427,7 @@ def bench_llm(b: Bench) -> None:
     thread.start()
     try:
         live = LlamaClient(f"http://127.0.0.1:{server.server_address[1]}", timeout=30.0)
+
         def one_stream() -> None:
             seen = []
             live.chat([{"role": "user", "content": "hi"}], stream=True, on_token=seen.append)

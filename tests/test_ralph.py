@@ -76,9 +76,11 @@ class TestLoop(unittest.TestCase):
             def denied(_args):
                 return fail("permission denied")
 
-            registry = Registry([
-                Tool("denied", "Fails.", {"type": "object", "properties": {}}, denied),
-            ])
+            registry = Registry(
+                [
+                    Tool("denied", "Fails.", {"type": "object", "properties": {}}, denied),
+                ]
+            )
 
             class Client:
                 def chat(self, messages, tools=None, **kwargs):
@@ -137,9 +139,11 @@ class TestOkTool(unittest.TestCase):
             def echo(_args):
                 return ok("rows=2")
 
-            registry = Registry([
-                Tool("echo", "Echo.", {"type": "object", "properties": {}}, echo),
-            ])
+            registry = Registry(
+                [
+                    Tool("echo", "Echo.", {"type": "object", "properties": {}}, echo),
+                ]
+            )
 
             class Client:
                 def __init__(self) -> None:

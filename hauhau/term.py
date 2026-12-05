@@ -241,7 +241,7 @@ class _SentText:
             return False
         rest = rest or self.command
         if rest.startswith(text):
-            self.command_left = rest[len(text):].lstrip("\r\n")
+            self.command_left = rest[len(text) :].lstrip("\r\n")
             return True
         # Something else: stop looking for the command in this block's output.
         self.command_left = ""
@@ -1054,9 +1054,7 @@ def _make_app_class():  # pragma: no cover - textual import
             except Exception:
                 info = {}
             cwd = self.shell.cwd.replace(str(Path.home()), "~")
-            marks = " · ".join(
-                f"{key} {info[key]}" for key in ("ctx", "threads", "memories", "tuner") if info.get(key)
-            )
+            marks = " · ".join(f"{key} {info[key]}" for key in ("ctx", "threads", "memories", "tuner") if info.get(key))
             state = "kör…" if self._hau_running else ("tänker…" if self.ui.busy else "redo")
             hint = f"{state} · {cwd}" + (f" · {marks}" if marks else "") + " · f1 tangenter"
             self.query_one("#hint", Static).update(Text(hint, style=MUTED_HEX))
@@ -1211,10 +1209,7 @@ def _make_app_class():  # pragma: no cover - textual import
             self.ask_ai(question, block_context(block))
 
         def action_suggest_next(self) -> None:
-            question = (
-                "Föreslå nästa kommando härifrån. Svara med ett enda kommando i en kodrad "
-                "och en rad om varför."
-            )
+            question = "Föreslå nästa kommando härifrån. Svara med ett enda kommando i en kodrad och en rad om varför."
             self.ask_ai(question, block_context(self.block))
 
         def action_copy_block(self, arg: Any = "") -> None:
@@ -1237,8 +1232,7 @@ def _make_app_class():  # pragma: no cover - textual import
                 self.note("inga block än", style=MUTED_HEX)
                 return
             lines = [
-                f"{index + 1:>2}. {block.status():>10}  {block.command[:60]}"
-                for index, block in enumerate(self.blocks)
+                f"{index + 1:>2}. {block.status():>10}  {block.command[:60]}" for index, block in enumerate(self.blocks)
             ]
             self.note("\n".join(lines[-20:]), style=MUTED_HEX)
 
@@ -1265,6 +1259,7 @@ def _make_app_class():  # pragma: no cover - textual import
                 self.note("· skickade ctrl-c till kommandot", style=MUTED_HEX)
                 return
             if self.ui.busy:
+
                 def stop() -> None:
                     if self.restart_backend():
                         self.note("· avbröt - backenden startades om", style=MUTED_HEX)

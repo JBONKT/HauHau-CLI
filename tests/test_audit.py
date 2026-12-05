@@ -144,8 +144,9 @@ class TestHashChain(AuditTestCase):
         lines = self.path.read_text(encoding="utf-8").splitlines()
         record = json.loads(lines[0])
         record["cmd"] = "cat ~/.ssh/id_rsa"
-        body = json.dumps({k: v for k, v in record.items() if k != "hash"},
-                          ensure_ascii=False, default=str, sort_keys=True)
+        body = json.dumps(
+            {k: v for k, v in record.items() if k != "hash"}, ensure_ascii=False, default=str, sort_keys=True
+        )
         record["hash"] = hashlib.sha256(body.encode()).hexdigest()[:16]
         self.path.write_text(json.dumps(record, ensure_ascii=False, default=str) + "\n", encoding="utf-8")
         problems = self.audit.verify()

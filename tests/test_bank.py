@@ -141,8 +141,7 @@ class TestLoadSnapshot(unittest.TestCase):
         cfg = Config()
         cfg.logging.data_dir = "/tmp/hauhau-bank-does-not-exist"
         cfg.brain.enabled = True
-        with mock.patch("hauhau.bank._server_online", return_value=False), \
-                mock.patch("hauhau.bank.probe") as probe:
+        with mock.patch("hauhau.bank._server_online", return_value=False), mock.patch("hauhau.bank.probe") as probe:
             probe.return_value.cpu = "Test CPU"
             probe.return_value.ram_gb = 8.0
             snapshot = load_snapshot(cfg)

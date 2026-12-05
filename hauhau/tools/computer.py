@@ -42,7 +42,7 @@ _MODIFIERS = {
     "control": "control",
 }
 
-_SEE = r'''
+_SEE = r"""
 tell application "System Events"
   set p to first process whose frontmost is true
   set pname to name of p
@@ -83,7 +83,7 @@ tell application "System Events"
   end try
   return out
 end tell
-'''
+"""
 
 
 class _Point(ctypes.Structure):

@@ -542,11 +542,7 @@ class BankApp(App[None]):
         tools = list(self.snapshot.tools)
         if not needle:
             return tools
-        return [
-            tool
-            for tool in tools
-            if needle in tool.name.lower() or needle in tool.description.lower()
-        ]
+        return [tool for tool in tools if needle in tool.name.lower() or needle in tool.description.lower()]
 
     def _shown_memories(self) -> list[str]:
         needle = self.query_text.strip().lower()

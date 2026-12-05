@@ -169,10 +169,7 @@ class TestContextFloor(unittest.TestCase):
 class TestRejectedFlags(unittest.TestCase):
     """A flag the server declines must not win a trial on borrowed speed."""
 
-    REAL_LINE = (
-        "0.01.616.975 W srv    load_model: cache_reuse is not supported by this "
-        "context, it will be disabled\n"
-    )
+    REAL_LINE = "0.01.616.975 W srv    load_model: cache_reuse is not supported by this context, it will be disabled\n"
 
     def test_the_disabled_flag_is_named(self) -> None:
         refused = rejected_tokens(self.REAL_LINE, ["--cache-reuse", "-lm"])
@@ -209,9 +206,7 @@ class TestRecord(unittest.TestCase):
     def test_appends_one_json_line_with_the_outcome(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "evolve" / "tuning.jsonl"
-            result = hill_climb(
-                10.0, [Candidate("model.n_threads", 2)], lambda c: 20.0, max_trials=1
-            )
+            result = hill_climb(10.0, [Candidate("model.n_threads", 2)], lambda c: 20.0, max_trials=1)
             record(path, result, adopted_config="/tmp/config.toml")
             record(path, result, adopted_config="/tmp/config.toml")
             lines = [json.loads(line) for line in path.read_text().splitlines()]
@@ -303,8 +298,11 @@ class TestExpandedTunables(unittest.TestCase):
         options = [c for c in candidates(cfg, cores=8) if c.key == "model.extra_args"]
         for candidate in options:
             value = candidate.value
-            self.assertNotIn("-fa", value[:-2] if value[-2:] in ("on", "off") else value,
-                             f"two flash-attention flags stacked: {value}")
+            self.assertNotIn(
+                "-fa",
+                value[:-2] if value[-2:] in ("on", "off") else value,
+                f"two flash-attention flags stacked: {value}",
+            )
             self.assertLessEqual(value.count("-fa"), 1)
 
     def test_top_k_candidates_exclude_the_current_value(self) -> None:
@@ -339,8 +337,6 @@ class TestExpandedTunables(unittest.TestCase):
         self.assertEqual(client.calls, 3, "one warmup plus two measured calls")
         with self.assertRaises(LLMError):
             benchmark_prompt(PromptClient([0.0, 0.0]), reps=1)
-
-
 
 
 class TestExtraArgCandidates(unittest.TestCase):

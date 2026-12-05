@@ -165,8 +165,7 @@ def build(cfg, audit, skills=None, confirm=None) -> list[Tool]:
     # in the error rather than letting it improvise four more attempts.
     documented = [skill.name for skill in (skills or []) if "ui" in skill.allowed_tools]
     hint = (
-        f"\nInstalled skill {documented[0]!r} has the procedure for this - load it with the "
-        "skill tool before retrying."
+        f"\nInstalled skill {documented[0]!r} has the procedure for this - load it with the skill tool before retrying."
         if documented
         else ""
     )

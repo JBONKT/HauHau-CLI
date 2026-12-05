@@ -309,9 +309,7 @@ def build(cfg, audit, confirm=None) -> list[Tool]:
         ),
         Tool(
             name="edit_file",
-            description=(
-                "Replace an exact string in a file. 'old' must match exactly once unless replace_all is set."
-            ),
+            description=("Replace an exact string in a file. 'old' must match exactly once unless replace_all is set."),
             parameters={
                 "type": "object",
                 "properties": {

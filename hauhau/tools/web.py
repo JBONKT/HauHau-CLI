@@ -186,6 +186,7 @@ def _opener(allow_loopback: bool) -> urllib.request.OpenerDirector:
             _OPENERS[allow_loopback] = opener
         return opener
 
+
 def ascii_url(url: str) -> str:
     """Turn an IRI into an ASCII URL.
 

@@ -184,14 +184,65 @@ def _match_expr(query: str) -> str | None:
 
 # Tokens too common to be worth indexing: every row shares them, so bucketing by
 # them degenerates to comparing every pair (which took ~18s on 2000 rows).
-_COMMON_TOKENS = frozenset({
-    "uses", "using", "with", "this", "that", "from", "into", "your", "have", "were",
-    "will", "must", "should", "does", "then", "than", "them", "they", "there", "here",
-    "when", "where", "which", "while", "what", "also", "only", "just", "some", "such",
-    "same", "very", "more", "most", "much", "many", "each", "every", "other", "about",
-    "after", "before", "during", "under", "over", "between", "through", "against",
-    "being", "been", "both", "onto", "upon", "located", "purposes",
-})
+_COMMON_TOKENS = frozenset(
+    {
+        "uses",
+        "using",
+        "with",
+        "this",
+        "that",
+        "from",
+        "into",
+        "your",
+        "have",
+        "were",
+        "will",
+        "must",
+        "should",
+        "does",
+        "then",
+        "than",
+        "them",
+        "they",
+        "there",
+        "here",
+        "when",
+        "where",
+        "which",
+        "while",
+        "what",
+        "also",
+        "only",
+        "just",
+        "some",
+        "such",
+        "same",
+        "very",
+        "more",
+        "most",
+        "much",
+        "many",
+        "each",
+        "every",
+        "other",
+        "about",
+        "after",
+        "before",
+        "during",
+        "under",
+        "over",
+        "between",
+        "through",
+        "against",
+        "being",
+        "been",
+        "both",
+        "onto",
+        "upon",
+        "located",
+        "purposes",
+    }
+)
 
 
 # With a concrete path in common, a little less lexical overlap is enough: the
@@ -235,21 +286,71 @@ def _numbers_agree(left: frozenset[str], right: frozenset[str]) -> bool:
 # A negated and a non-negated sentence are two facts, not one: the old dedupe
 # merged "always runs the tests with -x" into "never runs the tests with -x" and
 # kept the longer text, so the store asserted the opposite of what was said.
-_NEGATIONS = frozenset({
-    "not", "no", "never", "none", "nothing", "without", "avoid", "instead", "cannot",
-    "cant", "dont", "doesnt", "isnt", "arent", "wont", "shouldnt", "mustnt", "disable",
-    "disabled", "off",
-})
+_NEGATIONS = frozenset(
+    {
+        "not",
+        "no",
+        "never",
+        "none",
+        "nothing",
+        "without",
+        "avoid",
+        "instead",
+        "cannot",
+        "cant",
+        "dont",
+        "doesnt",
+        "isnt",
+        "arent",
+        "wont",
+        "shouldnt",
+        "mustnt",
+        "disable",
+        "disabled",
+        "off",
+    }
+)
 
 
 # Swapping one of these for another does not change the fact: the distiller
 # writes "the checklist is in docs/release.md" and "…lives in docs/release.md"
 # in the same pass, and those must still merge.
-_FUNCTION_WORDS = frozenset({
-    "is", "are", "was", "were", "be", "been", "being", "lives", "lived", "located",
-    "sits", "resides", "uses", "use", "runs", "run", "goes", "go", "has", "have",
-    "the", "a", "an", "in", "on", "at", "for", "to", "of", "with", "and", "that",
-})
+_FUNCTION_WORDS = frozenset(
+    {
+        "is",
+        "are",
+        "was",
+        "were",
+        "be",
+        "been",
+        "being",
+        "lives",
+        "lived",
+        "located",
+        "sits",
+        "resides",
+        "uses",
+        "use",
+        "runs",
+        "run",
+        "goes",
+        "go",
+        "has",
+        "have",
+        "the",
+        "a",
+        "an",
+        "in",
+        "on",
+        "at",
+        "for",
+        "to",
+        "of",
+        "with",
+        "and",
+        "that",
+    }
+)
 
 
 def _mergeable(
@@ -280,7 +381,7 @@ def _mergeable(
     # rest of the sentence: "deploys go through the staging pipeline" and
     # "... the production pipeline" scored 0.83 containment, and merging them
     # kept one value while reporting the other as stored.
-    swapped = (new_tokens ^ old_tokens)
+    swapped = new_tokens ^ old_tokens
     if len(new_tokens - old_tokens) == 1 and len(old_tokens - new_tokens) == 1 and not swapped <= _FUNCTION_WORDS:
         return False
     if jaccard(new_tokens, old_tokens) >= jaccard_min:
@@ -366,6 +467,7 @@ def _create_private(path: Path) -> None:
     with contextlib.suppress(OSError):
         os.chmod(path.parent, 0o700)
 
+
 class MemoryStore:
     def __init__(
         self,
@@ -436,7 +538,6 @@ class MemoryStore:
                 # Read-only mount: searching still works, writes will retry.
                 pass
 
-
     def _private_files(self) -> None:
         """chmod 0600 the db and its WAL/SHM siblings (called after open and after pragmas)."""
         for suffix in ("", "-wal", "-shm"):
@@ -475,8 +576,7 @@ class MemoryStore:
         """
         try:
             row = self.db.execute(
-                "SELECT (SELECT COUNT(*) FROM memories) AS rows,"
-                " (SELECT COUNT(*) FROM memories_fts_docsize) AS indexed"
+                "SELECT (SELECT COUNT(*) FROM memories) AS rows, (SELECT COUNT(*) FROM memories_fts_docsize) AS indexed"
             ).fetchone()
         except sqlite3.OperationalError:
             return True
@@ -528,9 +628,7 @@ class MemoryStore:
         self.db.execute("UPDATE memories SET importance = 0.5 WHERE importance IS NULL")
         self.db.execute("UPDATE memories SET uses = 0 WHERE uses IS NULL")
         self.db.execute("UPDATE memories SET created_at = ? WHERE created_at > ?", (now, now))
-        self.db.execute(
-            "UPDATE memories SET last_used_at = created_at WHERE last_used_at IS NULL OR last_used_at = 0"
-        )
+        self.db.execute("UPDATE memories SET last_used_at = created_at WHERE last_used_at IS NULL OR last_used_at = 0")
         # A timestamp from the future (clock skew, a database copied from another
         # machine) pinned decay at 1.0 forever, so the row could never be pruned.
         self.db.execute("UPDATE memories SET last_used_at = ? WHERE last_used_at > ?", (now, now))
@@ -626,9 +724,7 @@ class MemoryStore:
         # Non-Latin text has no [a-z0-9_] token: dividing by zero here crashed
         # every write after the first for a user writing in Russian or Chinese.
         if merge and candidates:
-            for cand in self.db.execute(
-                "SELECT id, text, valid_to FROM memories ORDER BY last_used_at DESC LIMIT 400"
-            ):
+            for cand in self.db.execute("SELECT id, text, valid_to FROM memories ORDER BY last_used_at DESC LIMIT 400"):
                 if cand["valid_to"]:
                     continue
                 other = tokens_of(cand["text"])
@@ -643,7 +739,10 @@ class MemoryStore:
                     conflicts.append(int(cand["id"]))
                     continue
                 if _mergeable(
-                    text, candidates, cand["text"], other,
+                    text,
+                    candidates,
+                    cand["text"],
+                    other,
                     shared_artifact=bool(new_artifacts & _artifacts(cand["text"])),
                     jaccard_min=self.dedupe_jaccard,
                     containment_min=self.dedupe_containment,
@@ -654,8 +753,16 @@ class MemoryStore:
         cur = self.db.execute(
             "INSERT INTO memories (kind, text, tags, norm_hash, importance, uses, created_at, last_used_at, embedding)"
             " VALUES (?, ?, ?, ?, ?, 0, ?, ?, ?)",
-            (kind, text, tags, digest, max(0.0, min(1.0, importance)), now, now,
-             _pack(embedding) if embedding else None),
+            (
+                kind,
+                text,
+                tags,
+                digest,
+                max(0.0, min(1.0, importance)),
+                now,
+                now,
+                _pack(embedding) if embedding else None,
+            ),
         )
         new_id = int(cur.lastrowid)
         if replaces:
@@ -869,9 +976,7 @@ class MemoryStore:
         """
         absorbed = 0
         rows = list(
-            self.db.execute(
-                "SELECT id, text, tags, uses, created_at, importance FROM memories ORDER BY created_at ASC"
-            )
+            self.db.execute("SELECT id, text, tags, uses, created_at, importance FROM memories ORDER BY created_at ASC")
         )
         kept: list[dict] = []
         # Two texts that share no token can never pass either similarity test,
@@ -904,7 +1009,10 @@ class MemoryStore:
                 if not _numbers_agree(nums, survivor["nums"]):
                     continue
                 if _mergeable(
-                    row["text"], tokens, survivor["text"], survivor["tokens"],
+                    row["text"],
+                    tokens,
+                    survivor["text"],
+                    survivor["tokens"],
                     shared_artifact=bool(arts & survivor["arts"]),
                     jaccard_min=self.dedupe_jaccard,
                     containment_min=self.dedupe_containment,
@@ -913,10 +1021,16 @@ class MemoryStore:
                     break
             if match is None:
                 entry = {
-                    "id": row["id"], "text": row["text"], "tags": row["tags"] or "",
-                    "tokens": tokens, "nums": nums,
-                    "arts": arts, "uses": row["uses"], "created_at": row["created_at"],
-                    "importance": row["importance"], "dirty": False,
+                    "id": row["id"],
+                    "text": row["text"],
+                    "tags": row["tags"] or "",
+                    "tokens": tokens,
+                    "nums": nums,
+                    "arts": arts,
+                    "uses": row["uses"],
+                    "created_at": row["created_at"],
+                    "importance": row["importance"],
+                    "dirty": False,
                 }
                 kept.append(entry)
                 for token in keys:
@@ -945,8 +1059,14 @@ class MemoryStore:
                 continue
             self.db.execute(
                 "UPDATE memories SET text = ?, norm_hash = ?, tags = ?, uses = ?, importance = ? WHERE id = ?",
-                (survivor["text"], norm_hash(survivor["text"]), survivor["tags"], survivor["uses"],
-                 survivor["importance"], survivor["id"]),
+                (
+                    survivor["text"],
+                    norm_hash(survivor["text"]),
+                    survivor["tags"],
+                    survivor["uses"],
+                    survivor["importance"],
+                    survivor["id"],
+                ),
             )
         self.db.commit()
         return absorbed
@@ -956,9 +1076,7 @@ class MemoryStore:
         """Drop stale, never-reused memories. Returns the number removed."""
         now = time.time()
         doomed = []
-        for r in self.db.execute(
-            "SELECT id, created_at, last_used_at, importance, uses, tier FROM memories"
-        ):
+        for r in self.db.execute("SELECT id, created_at, last_used_at, importance, uses, tier FROM memories"):
             if r["uses"] >= keep_uses:
                 continue
             if (r["tier"] or "short") == "long":
@@ -973,21 +1091,15 @@ class MemoryStore:
 
     @_locked
     def stats(self) -> dict:
-        counts = {row["kind"]: row["n"] for row in self.db.execute(
-            "SELECT kind, COUNT(*) AS n FROM memories GROUP BY kind")}
+        counts = {
+            row["kind"]: row["n"] for row in self.db.execute("SELECT kind, COUNT(*) AS n FROM memories GROUP BY kind")
+        }
         total = sum(counts.values())
-        with_vec = self.db.execute(
-            "SELECT COUNT(*) AS n FROM memories WHERE embedding IS NOT NULL").fetchone()["n"]
+        with_vec = self.db.execute("SELECT COUNT(*) AS n FROM memories WHERE embedding IS NOT NULL").fetchone()["n"]
         live = "valid_to IS NULL"
-        short = self.db.execute(
-            f"SELECT COUNT(*) AS n FROM memories WHERE {live} AND tier = 'short'"
-        ).fetchone()["n"]
-        long = self.db.execute(
-            f"SELECT COUNT(*) AS n FROM memories WHERE {live} AND tier = 'long'"
-        ).fetchone()["n"]
-        closed = self.db.execute(
-            "SELECT COUNT(*) AS n FROM memories WHERE valid_to IS NOT NULL"
-        ).fetchone()["n"]
+        short = self.db.execute(f"SELECT COUNT(*) AS n FROM memories WHERE {live} AND tier = 'short'").fetchone()["n"]
+        long = self.db.execute(f"SELECT COUNT(*) AS n FROM memories WHERE {live} AND tier = 'long'").fetchone()["n"]
+        closed = self.db.execute("SELECT COUNT(*) AS n FROM memories WHERE valid_to IS NOT NULL").fetchone()["n"]
         return {
             "total": total,
             "by_kind": counts,

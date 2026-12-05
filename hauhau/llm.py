@@ -163,8 +163,7 @@ class LlamaClient:
             # A malformed server_url ("http://127.0.0.1:notaport") raises
             # InvalidURL, which used to escape as a traceback out of main().
             raise LLMError(
-                f"cannot use the server URL {self.base_url!r}: {exc}. "
-                "Check server_url in config.toml."
+                f"cannot use the server URL {self.base_url!r}: {exc}. Check server_url in config.toml."
             ) from exc
 
     def health(self) -> bool:
@@ -377,9 +376,7 @@ class LlamaClient:
         usage = event.get("usage")
         if isinstance(usage, dict) and usage:
             out.usage.prompt_tokens = self._tokens(usage, "prompt_tokens", out.usage.prompt_tokens)
-            out.usage.completion_tokens = self._tokens(
-                usage, "completion_tokens", out.usage.completion_tokens
-            )
+            out.usage.completion_tokens = self._tokens(usage, "completion_tokens", out.usage.completion_tokens)
         choices = event.get("choices") or []
         if not isinstance(choices, list):
             return
@@ -406,9 +403,7 @@ class LlamaClient:
     @staticmethod
     def _stream_call(pending: dict[int, dict], call: dict) -> None:
         """Tool calls arrive in pieces: id and name once, arguments by fragment."""
-        slot = pending.setdefault(
-            call.get("index", len(pending)), {"id": "", "name": "", "args": ""}
-        )
+        slot = pending.setdefault(call.get("index", len(pending)), {"id": "", "name": "", "args": ""})
         if call.get("id"):
             slot["id"] = call["id"]
         function = call.get("function")

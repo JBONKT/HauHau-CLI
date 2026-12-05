@@ -53,9 +53,7 @@ class TestWrite(StoreTestCase):
 
     def test_different_fact_in_another_kind_is_kept(self) -> None:
         self.store.write("semantic", "Deploys happen from the main branch.")
-        _, created = self.store.write(
-            "procedural", "Run pytest -x before a deploy so a failure stops the push."
-        )
+        _, created = self.store.write("procedural", "Run pytest -x before a deploy so a failure stops the push.")
         self.assertTrue(created)
         self.assertEqual(self.store.stats()["total"], 2)
 
@@ -109,9 +107,7 @@ class TestWrite(StoreTestCase):
         # Same fact plus an extra clause: containment clears the threshold and the
         # numbers agree, so this must merge.
         self.store.write("semantic", "The deploy script is bin/deploy.sh on port 5432.")
-        _, created = self.store.write(
-            "semantic", "The deploy script is bin/deploy.sh on port 5432 with --force."
-        )
+        _, created = self.store.write("semantic", "The deploy script is bin/deploy.sh on port 5432 with --force.")
         self.assertFalse(created)
         self.assertEqual(self.store.stats()["total"], 1)
 
@@ -278,9 +274,7 @@ class TestMaintenance(StoreTestCase):
         row_id, _ = self.store.write("episodic", "Session about a throwaway temp file.", importance=0.1)
         # An untouched memory has always had last_used_at == created_at; backdate both.
         old = time.time() - 86400 * 400
-        self.store.db.execute(
-            "UPDATE memories SET created_at = ?, last_used_at = ? WHERE id = ?", (old, old, row_id)
-        )
+        self.store.db.execute("UPDATE memories SET created_at = ?, last_used_at = ? WHERE id = ?", (old, old, row_id))
         self.store.db.commit()
         self.assertEqual(self.store.prune(min_weight=0.05), 1)
         self.assertEqual(self.store.stats()["total"], 0)
@@ -304,8 +298,9 @@ class TestMaintenance(StoreTestCase):
 
     def test_prune_keeps_used_memory(self) -> None:
         row_id, _ = self.store.write("semantic", "Never delete the .env file.", importance=0.9)
-        self.store.db.execute("UPDATE memories SET uses = 5, created_at = ? WHERE id = ?",
-                              (time.time() - 86400 * 400, row_id))
+        self.store.db.execute(
+            "UPDATE memories SET uses = 5, created_at = ? WHERE id = ?", (time.time() - 86400 * 400, row_id)
+        )
         self.store.db.commit()
         self.assertEqual(self.store.prune(min_weight=0.5), 0)
         self.assertEqual(self.store.stats()["total"], 1)
@@ -569,6 +564,7 @@ class TestStoreHardening(StoreTestCase):
         finally:
             store.close()
         self.store = MemoryStore(self.db)
+
     def test_a_table_from_before_the_extra_columns_is_repaired(self) -> None:
         # The CREATE INDEX inside SCHEMA raised "no such column" on this shape and
         # aborted the script before the migration could add the columns, so the

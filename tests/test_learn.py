@@ -185,9 +185,7 @@ class TestLearner(unittest.TestCase):
 
     def test_generic_draft_is_rejected(self) -> None:
         """The 2B model calls "echo MEM_OK worked" a procedure; it is noise."""
-        payload = (
-            '[{"kind":"procedural","text":"The user executes the command echo MEM_OK to confirm success."}]'
-        )
+        payload = '[{"kind":"procedural","text":"The user executes the command echo MEM_OK to confirm success."}]'
         client = FakeClient([payload])
         drafts, written = Learner(self.cfg, client, self.brain).distill(self.messages)
         self.assertEqual(drafts, [])
@@ -269,9 +267,7 @@ class TestDurableKindValidation(unittest.TestCase):
             "Checked the CI status and it was green.",
         ):
             self.assertFalse(durable(Draft("semantic", text), ("hauhau", "johan")), text)
-        self.assertTrue(
-            durable(Draft("semantic", "The CI provider for this repository is GitHub Actions."))
-        )
+        self.assertTrue(durable(Draft("semantic", "The CI provider for this repository is GitHub Actions.")))
 
     def test_a_time_of_day_is_not_a_port(self) -> None:
         self.assertFalse(durable(Draft("semantic", "The meeting is at 10:30, remember to be brief.")))
@@ -294,6 +290,7 @@ class TestDurableKindValidation(unittest.TestCase):
         )
         self.assertEqual(drafts[0].kind, "procedural")
         self.assertEqual(drafts[1].kind, "semantic")
+
 
 if __name__ == "__main__":
     unittest.main()

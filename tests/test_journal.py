@@ -77,8 +77,12 @@ class TestSearch(JournalTestCase):
                     ts=self.now,
                 ),
                 self.entry(
-                    source="messages", kind="message", external_id="s1", title="on my way",
-                    people=["+46701234567"], ts=self.now,
+                    source="messages",
+                    kind="message",
+                    external_id="s1",
+                    title="on my way",
+                    people=["+46701234567"],
+                    ts=self.now,
                 ),
             ]
         )
@@ -125,7 +129,10 @@ class TestWindows(JournalTestCase):
                 self.entry(external_id="old", ts=self.now - 10 * DAY),
                 self.entry(external_id="now", ts=self.now),
                 self.entry(
-                    source="calendar", kind="event", external_id="c1", ts=self.now + DAY,
+                    source="calendar",
+                    kind="event",
+                    external_id="c1",
+                    ts=self.now + DAY,
                     title="Standup",
                 ),
             ]
@@ -194,4 +201,3 @@ if __name__ == "__main__":
         self.assertEqual(os.stat(self.journal.path.parent).st_mode & 0o777, 0o700)
         mode = self.journal.conn.execute("PRAGMA journal_mode").fetchone()[0]
         self.assertEqual(mode.lower(), "wal")
-

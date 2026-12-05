@@ -50,14 +50,6 @@ class Mind:
     def write_long(self, row_id: int, kind: str, text: str, tags: str = "") -> Path:
         self.long_dir.mkdir(parents=True, exist_ok=True)
         path = self.long_dir / f"{row_id}.md"
-        body = (
-            "---\n"
-            f"id: {row_id}\n"
-            f"kind: {kind}\n"
-            f"tags: {tags}\n"
-            "tier: long\n"
-            "---\n\n"
-            f"{text.strip()}\n"
-        )
+        body = f"---\nid: {row_id}\nkind: {kind}\ntags: {tags}\ntier: long\n---\n\n{text.strip()}\n"
         path.write_text(body, encoding="utf-8")
         return path

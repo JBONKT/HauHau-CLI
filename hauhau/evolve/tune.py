@@ -48,6 +48,7 @@ RANGES: dict[str, tuple[Any, Any]] = {
     "brain.top_k": (1, 50),
 }
 
+
 @dataclass(frozen=True)
 class FlagBundle:
     """One named llama-server flag the tuner may try.
@@ -72,53 +73,75 @@ FLAG_BUNDLES: tuple[FlagBundle, ...] = (
     FlagBundle("flash-attn-on", "-fa", ("-fa", "on"), "flash attention on: faster prompt processing"),
     FlagBundle("flash-attn-off", "-fa", ("-fa", "off"), "flash attention off: this build defaults to auto"),
     FlagBundle(
-        "single-slot", "-np", ("-np", "1"),
+        "single-slot",
+        "-np",
+        ("-np", "1"),
         "one server slot: auto parallel multiplies the KV cache for no agent gain",
     ),
     FlagBundle(
-        "two-slots", "-np", ("-np", "2"),
+        "two-slots",
+        "-np",
+        ("-np", "2"),
         "two server slots: only useful if two requests run at once",
         lambda ram_gb, has_gpu: ram_gb >= 16,
     ),
     FlagBundle(
-        "ssd-stream", "-lm", ("-lm", "none"),
+        "ssd-stream",
+        "-lm",
+        ("-lm", "none"),
         "stream the model from SSD instead of memory-mapping it: less RAM pressure, slower load",
         lambda ram_gb, has_gpu: 0 < ram_gb <= 16,
     ),
     FlagBundle(
-        "direct-io", "-lm", ("-lm", "dio"),
+        "direct-io",
+        "-lm",
+        ("-lm", "dio"),
         "DirectIO model loading: bypasses the page cache on SSDs",
         lambda ram_gb, has_gpu: 0 < ram_gb <= 16,
     ),
     FlagBundle(
-        "kv-cache-q8", "-ctk", ("-ctk", "q8_0", "-ctv", "q8_0"),
+        "kv-cache-q8",
+        "-ctk",
+        ("-ctk", "q8_0", "-ctv", "q8_0"),
         "quantized KV cache (q8_0): half the cache RAM, usually faster prompt processing",
     ),
     FlagBundle(
-        "cache-reuse", "--cache-reuse", ("--cache-reuse", "256"),
+        "cache-reuse",
+        "--cache-reuse",
+        ("--cache-reuse", "256"),
         "reuse KV chunks across turns (prompt caching + KV shifting) instead of recomputing them",
     ),
     FlagBundle(
-        "auto-compact", "--context-shift", ("--context-shift",),
+        "auto-compact",
+        "--context-shift",
+        ("--context-shift",),
         "auto-compact a full context window (shift out the oldest tokens) instead of failing",
     ),
     FlagBundle(
-        "cache-ram-small", "-cram", ("-cram", "2048"),
+        "cache-ram-small",
+        "-cram",
+        ("-cram", "2048"),
         "cap the KV cache at 2 GiB: leaves RAM for the OS",
         lambda ram_gb, has_gpu: 0 < ram_gb <= 8,
     ),
     FlagBundle(
-        "cache-ram-large", "-cram", ("-cram", "16384"),
+        "cache-ram-large",
+        "-cram",
+        ("-cram", "16384"),
         "cap the KV cache at 16 GiB: more room for long contexts",
         lambda ram_gb, has_gpu: ram_gb >= 24,
     ),
     FlagBundle(
-        "ubatch-1024", "-ub", ("-ub", "1024"),
+        "ubatch-1024",
+        "-ub",
+        ("-ub", "1024"),
         "larger physical batch: faster prompt processing on machines with headroom",
         lambda ram_gb, has_gpu: ram_gb >= 16,
     ),
     FlagBundle(
-        "batch-4096", "-b", ("-b", "4096"),
+        "batch-4096",
+        "-b",
+        ("-b", "4096"),
         "larger logical batch",
         lambda ram_gb, has_gpu: False,  # rarely helps; kept off by default
     ),
@@ -328,11 +351,7 @@ def candidates(
             (max(2, min(cores, 8)), "capped at 8 threads"),
             (max(2, cores), "every core"),
         ],
-        "model.n_ctx": [
-            (value, why)
-            for value, why in _ctx_options(ram_gb, _model_gb(cfg))
-            if value >= ctx_floor(cfg)
-        ],
+        "model.n_ctx": [(value, why) for value, why in _ctx_options(ram_gb, _model_gb(cfg)) if value >= ctx_floor(cfg)],
         "brain.top_k": [
             (3, "fewer memories in the prompt = faster prompt processing"),
             (8, "a wider memory block"),
@@ -379,9 +398,7 @@ def _extra_arg_candidates(cfg, seen: list, ram_gb: float = 0.0, has_gpu: bool = 
             index += 1  # the value of the token just dropped
     # Drop any bundle family already present so candidates are alternatives,
     # not stacks: `-fa on -fa off` would be a broken command line.
-    present_families = {
-        bundle.family for bundle in FLAG_BUNDLES if any(tok in current for tok in bundle.tokens)
-    }
+    present_families = {bundle.family for bundle in FLAG_BUNDLES if any(tok in current for tok in bundle.tokens)}
     out: list[Candidate] = []
     for bundle in FLAG_BUNDLES:
         if not bundle.when(ram_gb, has_gpu):
@@ -516,8 +533,7 @@ def record(path: Path, result: TuneResult, *, adopted_config: str) -> None:
         "adopted": [str(c) for c in result.adopted],
         "config": adopted_config,
         "trials": [
-            {"candidate": t.candidate, "tok_s": round(t.score, 2), "seconds": round(t.seconds, 1),
-             "adopted": t.adopted}
+            {"candidate": t.candidate, "tok_s": round(t.score, 2), "seconds": round(t.seconds, 1), "adopted": t.adopted}
             for t in result.trials
         ],
         "stopped": result.stopped,

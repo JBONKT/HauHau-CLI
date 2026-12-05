@@ -58,9 +58,7 @@ def compose(journal: Journal, cfg, *, now: float | None = None, lookahead_days: 
 
     if today:
         summary = ", ".join(
-            f"{tally[s]} {SRC_LABEL[s][0] if tally[s] == 1 else SRC_LABEL[s][1]}"
-            for s in SRC_ORDER
-            if tally.get(s)
+            f"{tally[s]} {SRC_LABEL[s][0] if tally[s] == 1 else SRC_LABEL[s][1]}" for s in SRC_ORDER if tally.get(s)
         )
         lines.append(f"since midnight: {summary}")
         for source in ("mail", "messages", "calls"):

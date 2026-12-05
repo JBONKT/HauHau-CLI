@@ -301,9 +301,7 @@ class Learner:
         written: list[tuple[int, bool]] = []
         for draft in drafts:
             try:
-                written.append(
-                    self.brain.remember(draft.kind, draft.text, draft.tags, draft.importance)
-                )
+                written.append(self.brain.remember(draft.kind, draft.text, draft.tags, draft.importance))
             except ValueError:
                 continue
         if self.audit:

@@ -186,8 +186,7 @@ def main() -> int:
     transcript = "\n".join(after)
     everything = "\n".join(after + early)
     checks = {
-        "fixed size, no terminal scroll": len(startup) == ROWS
-        and all(len(line) <= COLS for line in startup),
+        "fixed size, no terminal scroll": len(startup) == ROWS and all(len(line) <= COLS for line in startup),
         "header on the first row": "Hauhau" in startup[0] and "ctx" in startup[0],
         "input pinned to the last row": startup[-1].strip().startswith("❯"),  # noqa: RUF001
         "turns stream into the chat": f"turn number {TURNS}" in transcript,

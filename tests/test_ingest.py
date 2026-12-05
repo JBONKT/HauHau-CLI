@@ -93,14 +93,12 @@ def make_chat_db(path: Path) -> None:
         """
     )
     now = time.time()
+
     def apple(stamp: float) -> int:
         return int((stamp - APPLE_EPOCH) * 1_000_000_000)
-    conn.execute(
-        "INSERT INTO message VALUES (101, ?, 0, 'on my way', 1)", (apple(now - 60),)
-    )
-    conn.execute(
-        "INSERT INTO message VALUES (102, ?, 1, NULL, 1)", (apple(now - 30),)
-    )
+
+    conn.execute("INSERT INTO message VALUES (101, ?, 0, 'on my way', 1)", (apple(now - 60),))
+    conn.execute("INSERT INTO message VALUES (102, ?, 1, NULL, 1)", (apple(now - 30),))
     conn.commit()
     conn.close()
 
@@ -264,9 +262,7 @@ class TestSyncLoop(unittest.TestCase):
 
     def test_a_good_source_is_stored_and_cursored(self) -> None:
         def fake_mail(days=7, limit=300):
-            return Fetch(
-                [Entry("mail", "mail:1", "email", time.time(), "Hello")], "mail:1795700000"
-            )
+            return Fetch([Entry("mail", "mail:1", "email", time.time(), "Hello")], "mail:1795700000")
 
         ingest.FETCHERS.clear()
         ingest.FETCHERS["mail"] = fake_mail

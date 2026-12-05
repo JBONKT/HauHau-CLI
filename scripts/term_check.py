@@ -83,15 +83,14 @@ async def main() -> int:
         await pilot.press("enter")
         await pilot.pause(0.2)
         await pilot.pause(0.2)
-        check("a command becomes a block", len(window.blocks) == 1,
-              f"blocks={[b.command for b in window.blocks]}")
-        check("the block carries the output",
-              window.blocks and window.blocks[-1].output[:1] == ["utdata för echo hej"])
-        check("the block carries the exit status",
-              window.blocks and window.blocks[-1].exit_code == 0)
-        check("echo, output and chip are three widgets",
-              len(list(window.terminal_view().children)) >= 8,
-              f"children={len(window.terminal_view().children)}")
+        check("a command becomes a block", len(window.blocks) == 1, f"blocks={[b.command for b in window.blocks]}")
+        check("the block carries the output", window.blocks and window.blocks[-1].output[:1] == ["utdata för echo hej"])
+        check("the block carries the exit status", window.blocks and window.blocks[-1].exit_code == 0)
+        check(
+            "echo, output and chip are three widgets",
+            len(list(window.terminal_view().children)) >= 8,
+            f"children={len(window.terminal_view().children)}",
+        )
 
         captured: list[str] = []
         window.write_ansi = captured.append  # type: ignore[method-assign]
@@ -109,16 +108,20 @@ async def main() -> int:
         await pilot.press("enter")
         await pilot.pause(0.2)
         await pilot.pause(0.2)
-        check("a failing command is marked failed",
-              window.blocks and window.blocks[-1].failed, f"{window.blocks[-1].exit_code}")
+        check(
+            "a failing command is marked failed",
+            window.blocks and window.blocks[-1].failed,
+            f"{window.blocks[-1].exit_code}",
+        )
 
         before = len(window.blocks)
         await pilot.press(*":kör 1")
         await pilot.press("enter")
         await pilot.pause(0.2)
         await pilot.pause(0.2)
-        check(":kör 1 replays the first block", len(window.blocks) == before + 1,
-              f"{[b.command for b in window.blocks]}")
+        check(
+            ":kör 1 replays the first block", len(window.blocks) == before + 1, f"{[b.command for b in window.blocks]}"
+        )
 
         await pilot.press("ctrl+l")
         await pilot.pause(0.2)

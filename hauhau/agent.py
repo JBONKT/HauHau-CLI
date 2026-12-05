@@ -92,9 +92,7 @@ NUDGE_CALL = (
     "You wrote the tool call out as JSON text instead of making the call, so nothing ran. "
     "Emit it as a real tool call now, with the same arguments."
 )
-NUDGE_GREET = (
-    "The user only said hello. Answer in one line and stop. Do not add a result or a task."
-)
+NUDGE_GREET = "The user only said hello. Answer in one line and stop. Do not add a result or a task."
 NUDGE_DECIDE = (
     "You asked permission for work you already know how to do. Do it now with tools and report "
     "the result instead of offering it. If the step would delete, overwrite or publish something "
@@ -319,10 +317,7 @@ def _looks_like_command(code: str, inline: bool = False) -> bool:
             return not inline or len(parts) > 1
         # "pmset -g" style: an unknown verb with a short flag is still a command.
         # A long flag is not enough - "the command is `hauhau --tui`" is an answer.
-        return any(
-            part.startswith("-") and not part.startswith("--") and 1 < len(part) <= 6
-            for part in parts[1:]
-        )
+        return any(part.startswith("-") and not part.startswith("--") and 1 < len(part) <= 6 for part in parts[1:])
     return False
 
 
@@ -423,6 +418,7 @@ def written_shell_line(text: str, known: set[str]) -> tuple[str, dict[str, Any]]
     Only a line whose first word is ``shell`` and whose next word is a command.
     ``shell is a tool`` stays prose.
     """
+
     def as_call(rest: str) -> tuple[str, dict[str, Any]] | None:
         if "shell" not in known:
             return None
@@ -734,7 +730,6 @@ class Agent:
     def system_prompt(self, query: str = "") -> str:
         return "\n\n".join(block for _label, block in self._prompt_slots(query))
 
-
     @staticmethod
     def _personality(template: str, name: str) -> str:
         """Fill ``{name}`` without dying on any other brace.
@@ -963,9 +958,7 @@ class Agent:
                     NUDGE_CALL: "call",
                     NUDGE_GREET: "greet",
                     NUDGE_QUOTE: "quote",
-                }.get(
-                    reason, "ambiguous"
-                ),
+                }.get(reason, "ambiguous"),
                 count=self.nudges_this_turn,
                 text=text[:200],
             )
@@ -1053,9 +1046,7 @@ class Agent:
             # transcript every later request rejects. Answer the call - and the
             # rest of the batch, which was never started - then pass the
             # interrupt on: Ctrl-C must still stop the turn.
-            self._append_tool_result(
-                call, fail(f"{call.name}: interrupted before it finished, nothing was reported")
-            )
+            self._append_tool_result(call, fail(f"{call.name}: interrupted before it finished, nothing was reported"))
             for other in remaining:
                 self._append_tool_result(
                     other,
@@ -1250,9 +1241,7 @@ class Agent:
         """
         if len(self.messages) <= keep:
             return 0
-        boundaries = [
-            i for i, m in enumerate(self.messages) if i > 0 and m.get("role") == "user"
-        ]
+        boundaries = [i for i, m in enumerate(self.messages) if i > 0 and m.get("role") == "user"]
         if not boundaries:
             return 0
         target = max(0, len(self.messages) - keep)

@@ -118,9 +118,7 @@ class MainTestCase(unittest.TestCase):
         argv = ["--plain", *argv] if "--plain" not in argv else list(argv)
         with (
             mock.patch.object(cli, "ServerManager", FakeBackend),
-            mock.patch.object(
-                cli, "make_console", lambda: Console(file=self.out, width=100, force_terminal=False)
-            ),
+            mock.patch.object(cli, "make_console", lambda: Console(file=self.out, width=100, force_terminal=False)),
             mock.patch.object(cli, "make_prompt_session", lambda *a, **k: session),
             mock.patch.object(cli, "probe", lambda **_kwargs: PROFILE),
             mock.patch.object(cli, "_wants_full_screen", lambda: False),

@@ -54,7 +54,7 @@ class TestParse(unittest.TestCase):
 
     def test_unknown_keys_ignored(self) -> None:
         # A skill written for another agent (Claude, Vibe, Codex) loads unchanged.
-        text = MD.replace('allowed-tools: ["shell"]', 'when_to_use: always\nmetadata-version: 3')
+        text = MD.replace('allowed-tools: ["shell"]', "when_to_use: always\nmetadata-version: 3")
         skill = parse_skill(text, Path("/x/test-skill/SKILL.md"))
         self.assertEqual(skill.name, "test-skill")
 
@@ -81,9 +81,7 @@ class TestFrontmatterVariants(unittest.TestCase):
     """A skill written for another agent must load here unchanged."""
 
     def test_folded_block_scalar_description(self) -> None:
-        text = (
-            "---\nname: fold\ndescription: >\n  Does one thing\n  when the task calls for it.\n---\n\nbody\n"
-        )
+        text = "---\nname: fold\ndescription: >\n  Does one thing\n  when the task calls for it.\n---\n\nbody\n"
         skill = parse_skill(text, Path("/x/fold/SKILL.md"))
         self.assertEqual(skill.description, "Does one thing when the task calls for it.")
 
@@ -258,8 +256,7 @@ class TestDiscover(unittest.TestCase):
             folder = base / "shared"
             folder.mkdir(parents=True)
             (folder / "SKILL.md").write_text(
-                "---\nname: shared\ndescription: A shared skill. Use when testing.\n---\n\n"
-                f"{body}\n",
+                f"---\nname: shared\ndescription: A shared skill. Use when testing.\n---\n\n{body}\n",
                 encoding="utf-8",
             )
         skills, warnings = discover(skill_dirs(cfg))
@@ -343,19 +340,17 @@ class TestUiTool(unittest.TestCase):
     def test_read_lists_elements(self) -> None:
         def fake(script, timeout):
             self.assertIn(json.dumps("Finder"), script)
-            return 0, json.dumps(
-                {"head": "window \" Untitled\"", "lines": ["[0] AXButton \"OK\""], "truncated": False}
-            )
+            return 0, json.dumps({"head": 'window " Untitled"', "lines": ['[0] AXButton "OK"'], "truncated": False})
 
         ui_module._run_osascript = fake
         result = self.run_tool(action="read", app="Finder")
         self.assertTrue(result.ok)
-        self.assertIn("AXButton \"OK\"", result.content)
+        self.assertIn('AXButton "OK"', result.content)
 
     def test_press_uses_the_index(self) -> None:
         def fake(script, timeout):
             self.assertIn("e.i === 3", script)
-            return 0, '{"pressed": "[3] AXButton \"OK\""}'
+            return 0, '{"pressed": "[3] AXButton "OK""}'
 
         ui_module._run_osascript = fake
         result = self.run_tool(action="press", app="Finder", index=3)
@@ -384,8 +379,7 @@ class TestUiTool(unittest.TestCase):
     def test_a_failure_names_the_skill_that_documents_it(self) -> None:
         from hauhau.skills import Skill
 
-        skill = Skill("dialog-handler", "answers dialogs", "body", self.root / "d" / "SKILL.md",
-                      allowed_tools=("ui",))
+        skill = Skill("dialog-handler", "answers dialogs", "body", self.root / "d" / "SKILL.md", allowed_tools=("ui",))
         registry = build_registry(self.cfg, self.audit, skills=[skill])
         ui_module._run_osascript = lambda script, timeout: (1, "not allowed assistive access")
         result = registry.get("ui").run({"action": "read", "app": "Finder"})
@@ -435,8 +429,13 @@ class TestPromptBlock(unittest.TestCase):
 
     def test_the_line_carries_the_routing_words_and_the_cue(self) -> None:
         """What the model routes on: the same words the router matches, plus when."""
-        skill = Skill("a", "Does a thing. Use when the user asks for a review of the package.",
-                      "body", Path("/x/a/SKILL.md"), triggers=("review", "granska"))
+        skill = Skill(
+            "a",
+            "Does a thing. Use when the user asks for a review of the package.",
+            "body",
+            Path("/x/a/SKILL.md"),
+            triggers=("review", "granska"),
+        )
         line = next(ln for ln in prompt_block([skill]).splitlines() if ln.startswith("- a:"))
         self.assertIn("review", line)
         self.assertIn("Use when the user asks", line)
@@ -461,10 +460,7 @@ class TestPromptBlock(unittest.TestCase):
             self.assertLessEqual(len(line), 260 if line.startswith("Skills:") else INDEX_LINE_CHARS + 6)
 
     def test_the_list_is_capped(self) -> None:
-        skills = [
-            Skill(f"s-{i:02d}", "d", "b", Path(f"/x/s-{i:02d}/SKILL.md"))
-            for i in range(MAX_LISTED + 5)
-        ]
+        skills = [Skill(f"s-{i:02d}", "d", "b", Path(f"/x/s-{i:02d}/SKILL.md")) for i in range(MAX_LISTED + 5)]
         self.assertIn("5 more installed", prompt_block(skills))
 
 
@@ -543,10 +539,7 @@ class TestReviewFollowups(unittest.TestCase):
             self.assertEqual(proc.returncode, 0, f"JXA does not parse: {proc.stderr}")
 
     def test_frontmatter_survives_dashes_in_a_value(self) -> None:
-        text = (
-            "---\nname: dash-skill\ndescription: handles a---b and more\n---\n\n"
-            "body line\n---\nhorizontal rule\n"
-        )
+        text = "---\nname: dash-skill\ndescription: handles a---b and more\n---\n\nbody line\n---\nhorizontal rule\n"
         skill = parse_skill(text, Path("/x/dash-skill/SKILL.md"))
         self.assertEqual(skill.description, "handles a---b and more")
         self.assertIn("horizontal rule", skill.body)
@@ -556,9 +549,7 @@ class TestReviewFollowups(unittest.TestCase):
             parse_skill("---\nname: x\n", Path("/x/x/SKILL.md"))
 
     def test_known_list_is_capped_in_the_error(self) -> None:
-        skills = [
-            Skill(f"s-{i:02d}", "d", "body", Path(f"/x/s-{i:02d}/SKILL.md")) for i in range(25)
-        ]
+        skills = [Skill(f"s-{i:02d}", "d", "body", Path(f"/x/s-{i:02d}/SKILL.md")) for i in range(25)]
         registry = build_registry(self.cfg, self.audit, skills=skills)
         result = registry.get("skill").run({"name": "missing"})
         self.assertFalse(result.ok)
@@ -591,8 +582,14 @@ class TestRouter(unittest.TestCase):
 
     @staticmethod
     def _skill(name: str, triggers: tuple[str, ...]) -> Skill:
-        return Skill(name=name, description=f"{name} skill.", body="body", path=Path(f"/tmp/{name}/SKILL.md"),
-                     allowed_tools=(), triggers=triggers)
+        return Skill(
+            name=name,
+            description=f"{name} skill.",
+            body="body",
+            path=Path(f"/tmp/{name}/SKILL.md"),
+            allowed_tools=(),
+            triggers=triggers,
+        )
 
     def test_the_unique_trigger_wins(self) -> None:
         skills = [
@@ -664,4 +661,3 @@ class TestSkillFileGuards(unittest.TestCase):
             path.write_bytes(b"---\nname: x\n---\n\xff\xfe bad bytes\n")
             with self.assertRaises(SkillError):
                 load_skill(path)
-

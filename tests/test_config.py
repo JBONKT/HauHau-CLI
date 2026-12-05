@@ -165,7 +165,6 @@ class TestValidation(ConfigTestCase):
         self.assertTrue(cfg.model.server_url.startswith("http://"))
         self.assertTrue(any("server_url" in w for w in warnings), warnings)
 
-
     def test_a_huge_integer_for_a_float_setting_is_rejected_not_fatal(self) -> None:
         # float(10**400) raises OverflowError; load() must warn instead of crashing.
         path = self.write("[brain]\nhalf_life_days = " + "9" * 400 + "\n")
@@ -180,7 +179,7 @@ class TestValidation(ConfigTestCase):
         self.assertTrue(any("not usable" in w for w in warnings), warnings)
 
     def test_valid_values_do_not_warn(self) -> None:
-        path = self.write('[model]\nn_ctx = 4096\n[generation]\ntemperature = 0.2\n')
+        path = self.write("[model]\nn_ctx = 4096\n[generation]\ntemperature = 0.2\n")
         _, warnings = config_mod.load(path)
         self.assertEqual(warnings, [])
 
@@ -200,15 +199,15 @@ class TestSaveKeepsComments(ConfigTestCase):
         "# Edit freely.\n"
         "\n"
         "[model]\n"
-        "gguf = \"/tmp/m.gguf\"\n"
+        'gguf = "/tmp/m.gguf"\n'
         "n_ctx = 8192\n"
         "# Why this number: measured on this machine.\n"
         "n_threads = 4\n"
         "\n"
         "[agent]\n"
-        "name = \"Hau\"\n"
-        "personality = \"\"\"You are {name}.\n"
-        "Keep it short.\"\"\"\n"
+        'name = "Hau"\n'
+        'personality = """You are {name}.\n'
+        'Keep it short."""\n'
     )
 
     def write(self, text: str) -> Path:
@@ -237,7 +236,7 @@ class TestSaveKeepsComments(ConfigTestCase):
         self.assertEqual(again.agent.personality, "You are {name}. Be brief.")
 
     def test_a_missing_key_is_added_to_its_section(self) -> None:
-        path = self.write("[model]\ngguf = \"/tmp/m.gguf\"\n\n[agent]\nname = \"Hau\"\n")
+        path = self.write('[model]\ngguf = "/tmp/m.gguf"\n\n[agent]\nname = "Hau"\n')
         cfg, _ = load(path)
         cfg.model.n_threads = 6
         saved = config_mod.save(cfg, path).read_text(encoding="utf-8")
@@ -248,7 +247,7 @@ class TestSaveKeepsComments(ConfigTestCase):
         self.assertEqual(again.agent.name, "Hau")
 
     def test_an_unknown_key_is_left_alone(self) -> None:
-        path = self.write("[model]\ngguf = \"/tmp/m.gguf\"\ncustom_knob = 3\n")
+        path = self.write('[model]\ngguf = "/tmp/m.gguf"\ncustom_knob = 3\n')
         cfg, _ = load(path)
         config_mod.save(cfg, path)
         self.assertIn("custom_knob = 3", path.read_text(encoding="utf-8"))
@@ -391,7 +390,7 @@ class TestPatchingKeepsTheFileValid(unittest.TestCase):
             "max_tokens = 1024\n"
             "\n"
             "[model]\n"
-            "extra_args = [\"-fa\", \"on\"]\n"
+            'extra_args = ["-fa", "on"]\n'
         )
         cfg = Config()
         cfg.generation.temperature = 0.4
@@ -407,13 +406,7 @@ class TestPatchingKeepsTheFileValid(unittest.TestCase):
         self.assertEqual(parsed["model"]["extra_args"], ["-fa", "on"])
 
     def test_a_multi_line_array_is_not_half_rewritten(self) -> None:
-        text = (
-            "[model]\n"
-            "extra_args = [\n"
-            '  "-fa",\n'
-            '  "on",\n'
-            "]\n"
-        )
+        text = '[model]\nextra_args = [\n  "-fa",\n  "on",\n]\n'
         cfg = Config()
         cfg.model.extra_args = ["-fa", "on", "-np", "1"]
         out = config_mod._patch(text, cfg)
@@ -437,4 +430,3 @@ class TestAtomicSave(unittest.TestCase):
                 config_mod.save(cfg, path)
             self.assertIn("0.7", path.read_text(encoding="utf-8"))
             self.assertEqual([p.name for p in Path(tmp).iterdir()], ["config.toml"])
-

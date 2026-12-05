@@ -138,10 +138,7 @@ def _refusal(cfg, audit, cmd: str, confirm) -> ToolResult | None:
         )
     if not confirm(cmd):
         audit.log("shell.declined", cmd=cmd)
-        return fail(
-            "shell: NOT RUN - the user declined this command. Nothing executed; "
-            "do not report any output."
-        )
+        return fail("shell: NOT RUN - the user declined this command. Nothing executed; do not report any output.")
     return None
 
 

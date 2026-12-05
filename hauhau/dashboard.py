@@ -44,9 +44,7 @@ try:  # the dashboard is an optional extra
     from textual.suggester import Suggester
     from textual.widgets import Footer, Header, Input, Markdown, Sparkline, Static
 except ImportError as exc:  # pragma: no cover - exercised by the CLI message
-    raise ImportError(
-        "the dashboard needs textual: .venv/bin/pip install 'hauhau[tui]'"
-    ) from exc
+    raise ImportError("the dashboard needs textual: .venv/bin/pip install 'hauhau[tui]'") from exc
 
 from . import suggest
 from .agent import Usage
@@ -806,4 +804,3 @@ def available() -> bool:
     except ImportError:
         return False
     return True
-

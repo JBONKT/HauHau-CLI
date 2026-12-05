@@ -22,10 +22,22 @@ from typing import Any
 from ..agent import recover_written_call
 from ..llm import LlamaClient, ToolCall
 
-_WRITTEN_TOOLS = frozenset({
-    "shell", "read_file", "write_file", "edit_file", "grep", "find", "list_dir",
-    "rag_query", "rag_write", "note_lesson", "skill", "web_fetch",
-})
+_WRITTEN_TOOLS = frozenset(
+    {
+        "shell",
+        "read_file",
+        "write_file",
+        "edit_file",
+        "grep",
+        "find",
+        "list_dir",
+        "rag_query",
+        "rag_write",
+        "note_lesson",
+        "skill",
+        "web_fetch",
+    }
+)
 
 
 @dataclass(frozen=True)
@@ -54,6 +66,7 @@ class Task:
     contains: tuple[str, ...] = ()
     exact: bool = False
     needs_skills: bool = False
+
 
 # Written against the tool names in hauhau.tools. "shell" is accepted nearly
 # everywhere because it is the general-purpose escape hatch a small model
@@ -281,9 +294,7 @@ def run_suite(
         )
         usage = getattr(completion, "usage", None)
         if usage is not None:
-            result.tokens += int(getattr(usage, "prompt_tokens", 0)) + int(
-                getattr(usage, "completion_tokens", 0)
-            )
+            result.tokens += int(getattr(usage, "prompt_tokens", 0)) + int(getattr(usage, "completion_tokens", 0))
         ok, detail = _judge(task, completion)
         if ok:
             result.passed += 1

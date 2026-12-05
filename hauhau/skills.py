@@ -59,7 +59,7 @@ def _trigger_clause(line: str) -> str:
             return line
         index = lowered.rfind(". " + marker)
         if index != -1:
-            return line[index + 2:]
+            return line[index + 2 :]
     return ""
 
 

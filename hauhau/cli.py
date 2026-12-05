@@ -104,8 +104,20 @@ def apply_active_prompt(cfg, prompts: PromptStore) -> int | None:
 
 class Repl:
     def __init__(
-        self, cfg, client, manager, brain, learner, agent, audit, ui, session_path,
-        prompts: PromptStore | None = None, profile=None, journal=None, skills=None,
+        self,
+        cfg,
+        client,
+        manager,
+        brain,
+        learner,
+        agent,
+        audit,
+        ui,
+        session_path,
+        prompts: PromptStore | None = None,
+        profile=None,
+        journal=None,
+        skills=None,
     ) -> None:
         self.cfg = cfg
         self.prompts = prompts or PromptStore(cfg.data_dir / "evolve" / "prompts")
@@ -332,7 +344,6 @@ class Repl:
         if factory is None:  # a Repl built directly, as the tests do
             return self.agent.registry
         return factory(self.skills)
-
 
     def cmd_mem(self, arg: str) -> None:
         if self.brain is None:
@@ -707,8 +718,7 @@ class Repl:
             note(self.console, f"nothing was measured. {stopped}", WARN)
             return
         rows = [
-            (trial.candidate, f"{trial.score:.1f} tok/s", "✓ adopted" if trial.adopted else "kept")
-            for trial in trials
+            (trial.candidate, f"{trial.score:.1f} tok/s", "✓ adopted" if trial.adopted else "kept") for trial in trials
         ]
         data_table(self.console, "Tuning trials", ["setting", "speed", "result"], rows, no_wrap=2)
         if adopted:
@@ -748,9 +758,7 @@ class Repl:
         schemas = self.agent.registry.schemas()
 
         def run(text: str):
-            return run_suite(
-                self.client, tasks, system_prompt=self._eval_prompt_text(text), tools=schemas
-            )
+            return run_suite(self.client, tasks, system_prompt=self._eval_prompt_text(text), tools=schemas)
 
         with Progress(self.console, "scoring the current prompt…") as progress:
             try:
@@ -1023,9 +1031,7 @@ class Repl:
             note(self.console, "no tool calls in the log yet", WARN)
             return
         table = []
-        for name, (ok_count, fail_count) in sorted(
-            counts.items(), key=lambda pair: pair[1][1], reverse=True
-        ):
+        for name, (ok_count, fail_count) in sorted(counts.items(), key=lambda pair: pair[1][1], reverse=True):
             total = ok_count + fail_count
             table.append(
                 [
@@ -1111,8 +1117,7 @@ class Repl:
             return
         if arg.strip() in ("--list", "list"):
             rows = [
-                [str(index), copy.name, str(original)]
-                for index, (copy, original) in enumerate(pairs[:10], start=1)
+                [str(index), copy.name, str(original)] for index, (copy, original) in enumerate(pairs[:10], start=1)
             ]
             data_table(self.console, "Snapshots", ["#", "copy", "original"], rows, no_wrap=2)
             note(self.console, "/undo <number> puts one back")
@@ -1203,11 +1208,7 @@ class Repl:
             stats = journal.stats()
             by_source = ", ".join(f"{k} {v}" for k, v in dict(stats["by_source"]).items()) or "empty"
             newest = stats["newest"]
-            last = (
-                time.strftime("%Y-%m-%d %H:%M", time.localtime(float(newest)))
-                if newest
-                else "never"
-            )
+            last = time.strftime("%Y-%m-%d %H:%M", time.localtime(float(newest))) if newest else "never"
             self._table(
                 "journal",
                 [
@@ -1335,7 +1336,8 @@ def _session_path(cfg, resume: str | None) -> tuple[Path, str | None]:
     if resume == "last":
         root = cfg.sessions_dir.resolve()
         existing = sorted(
-            candidate for candidate in cfg.sessions_dir.glob("*.json")
+            candidate
+            for candidate in cfg.sessions_dir.glob("*.json")
             if candidate.is_file() and not candidate.is_symlink() and root in candidate.resolve().parents
         )
         return (existing[-1], None) if existing else (fresh, None)
@@ -1409,9 +1411,7 @@ def _pick_interface(args) -> tuple[Any, Any, Any, str]:
         except ImportError as exc:
             raise _StartupError(2, str(exc)) from exc
         if not dashboard_available():  # pragma: no cover - import already checked
-            raise _StartupError(
-                2, "the dashboard needs textual: .venv/bin/pip install 'hauhau[tui]'"
-            )
+            raise _StartupError(2, "the dashboard needs textual: .venv/bin/pip install 'hauhau[tui]'")
         dashboard_ui = DashboardUI()
         return dashboard_ui.console, term_console, dashboard_ui, "dashboard"
     if full_screen:
@@ -1524,9 +1524,19 @@ class Runtime:
             note(self.console, f"resumed {self.agent.turn_count()} turns from {self.session_path.name}")
         self._banner()
         self.repl = Repl(
-            self.cfg, self.client, self.manager, self.brain, self.learner, self.agent, self.audit,
-            self.ui, self.session_path, prompts=self.prompts, profile=self.profile,
-            journal=self.journal, skills=self.skills,
+            self.cfg,
+            self.client,
+            self.manager,
+            self.brain,
+            self.learner,
+            self.agent,
+            self.audit,
+            self.ui,
+            self.session_path,
+            prompts=self.prompts,
+            profile=self.profile,
+            journal=self.journal,
+            skills=self.skills,
         )
         self.repl.registry_factory = self._build_registry
 
@@ -1690,9 +1700,7 @@ class Runtime:
             self.repl.handle(text)
         except Exception as exc:  # a command bug must not end the session
             command = text.split(maxsplit=1)[0]
-            self.audit.log(
-                "command.error", command=command, error=f"{exc.__class__.__name__}: {exc}"
-            )
+            self.audit.log("command.error", command=command, error=f"{exc.__class__.__name__}: {exc}")
             error_panel(self.console, f"{command} failed: {exc}")
 
     def dashboard_stats(self) -> dict:
@@ -1709,9 +1717,7 @@ class Runtime:
         active = self.prompts.active_number()
         return {
             "name": self.cfg.agent.name,
-            "model": display_name(
-                Path(os.path.expanduser(self.cfg.model.gguf or "model.gguf")).stem, width=22
-            ),
+            "model": display_name(Path(os.path.expanduser(self.cfg.model.gguf or "model.gguf")).stem, width=22),
             "backend": self.cfg.model.server_url,
             "ctx": self.ctx_label(),
             "threads": f"{self.cfg.model.n_threads}t",
@@ -1747,9 +1753,7 @@ class Runtime:
         total = self.memory_count()
         return {
             "name": self.cfg.agent.name,
-            "model": display_name(
-                Path(os.path.expanduser(self.cfg.model.gguf or "model.gguf")).stem, width=18
-            ),
+            "model": display_name(Path(os.path.expanduser(self.cfg.model.gguf or "model.gguf")).stem, width=18),
             "ctx": self.ctx_label(),
             "threads": f"{self.cfg.model.n_threads}t",
             "ram": f"{self.profile.ram_gb:g} GB",
@@ -1961,9 +1965,7 @@ class Runtime:
     def _run_plain(self) -> int:
         history_file = self.cfg.data_dir / "history"
         history_file.parent.mkdir(parents=True, exist_ok=True)
-        session = make_prompt_session(
-            history_file, self.toolbar, SlashCompleter(self.completions)
-        )
+        session = make_prompt_session(history_file, self.toolbar, SlashCompleter(self.completions))
         try:
             while self.repl.running:
                 try:

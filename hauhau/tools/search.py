@@ -105,8 +105,7 @@ def build(cfg, audit) -> list[Tool]:
             if len(hits) >= max_results or (stopped and time.monotonic() > deadline):
                 break
         timed_out = stopped and time.monotonic() > deadline and len(hits) < max_results
-        audit.log("grep", pattern=str(pattern), root=str(root), hits=len(hits), scanned=scanned,
-                  timed_out=timed_out)
+        audit.log("grep", pattern=str(pattern), root=str(root), hits=len(hits), scanned=scanned, timed_out=timed_out)
         if not hits:
             if timed_out:
                 return ok(f"grep timed out after {scanned} files; no matches for {pattern!r} under {root}")
@@ -115,7 +114,6 @@ def build(cfg, audit) -> list[Tool]:
         if timed_out:
             body += f"\n[incomplete: stopped after {timeout:g}s; narrow the pattern or raise tools.grep_timeout]"
         return ok(body, hits=len(hits))
-
 
     def find(args: dict) -> ToolResult:
         pattern = text(args, "pattern", "*") or "*"

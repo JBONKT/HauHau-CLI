@@ -46,9 +46,7 @@ class TestTiers(unittest.TestCase):
 
     def test_sleep_folds_three_episodes(self) -> None:
         for when in ("today", "yesterday", "again"):
-            self.store.write(
-                "episodic", f"Johan asked about the Caddy brakes and the front discs {when}."
-            )
+            self.store.write("episodic", f"Johan asked about the Caddy brakes and the front discs {when}.")
         self.assertEqual(len(self.store.sleep()), 1)
         self.assertEqual(self.store.stats()["long"], 1)
         hits = self.store.search("Caddy brakes", k=3, tier="long")

@@ -119,9 +119,7 @@ def _clip(text: str, width: int) -> str:
     return text[: max(0, width - 1)].rstrip() + "…"
 
 
-def _bar(
-    left: str, left_style: str, hints: tuple[str, ...], width: int
-) -> list[tuple[str, str]]:
+def _bar(left: str, left_style: str, hints: tuple[str, ...], width: int) -> list[tuple[str, str]]:
     """One chrome row exactly ``width`` wide: left text, a gap, a fitting hint."""
     for hint in hints:
         gap = width - len(left) - len(hint)
@@ -131,9 +129,7 @@ def _bar(
     return [(left_style, text), (STYLE_STATUS, " " * max(0, width - len(text)))]
 
 
-def _fit_bar(
-    metrics: list[str], left_style: str, hints: tuple[str, ...], width: int
-) -> list[tuple[str, str]]:
+def _fit_bar(metrics: list[str], left_style: str, hints: tuple[str, ...], width: int) -> list[tuple[str, str]]:
     """A status row that gives up a metric before it clips one.
 
     ``prompt 11`` is a lie and ``… · prom`` is a bug report; a shorter line is
@@ -653,9 +649,7 @@ class ScreenApp:
         # multiline must be False: prompt_toolkit 3.0.53 defaults Buffer to
         # multiline, which makes Enter insert a newline and disables the
         # built-in accept-line binding.
-        self.input_buffer = Buffer(
-            accept_handler=self._on_enter, on_text_changed=self._on_typed, multiline=False
-        )
+        self.input_buffer = Buffer(accept_handler=self._on_enter, on_text_changed=self._on_typed, multiline=False)
 
         keys = KeyBindings()
 
@@ -716,9 +710,7 @@ class ScreenApp:
             wrap_lines=False,
         )
         input_window = Window(BufferControl(buffer=self.input_buffer), wrap_lines=False, dont_extend_height=True)
-        body = HSplit(
-            [header_window, self.chat_window, status_window, VSplit([glyph_window, input_window])]
-        )
+        body = HSplit([header_window, self.chat_window, status_window, VSplit([glyph_window, input_window])])
 
         self.app = Application(
             layout=Layout(body),
@@ -879,9 +871,7 @@ class ScreenApp:
             # Nothing has been asked yet, so there is no position to report:
             # "1-8 of 8" over the welcome and three startup notes says nothing.
             position = (
-                f"{start + 1}-{min(start + window, len(lines))} of {len(lines)}"
-                if not self.ui.first_turn
-                else ""
+                f"{start + 1}-{min(start + window, len(lines))} of {len(lines)}" if not self.ui.first_turn else ""
             )
             visible.append([(STYLE_FRAME, self._rule("╰", "╯", width, position))])
 
