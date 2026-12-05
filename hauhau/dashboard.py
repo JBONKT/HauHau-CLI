@@ -44,9 +44,7 @@ try:  # the dashboard is an optional extra
     from textual.suggester import Suggester
     from textual.widgets import Footer, Header, Input, Markdown, Sparkline, Static
 except ImportError as exc:  # pragma: no cover - exercised by the CLI message
-    raise ImportError(
-        "the dashboard needs textual: .venv/bin/pip install 'hauhau[tui]'"
-    ) from exc
+    raise ImportError("the dashboard needs textual: .venv/bin/pip install 'hauhau[tui]'") from exc
 
 from . import suggest
 from .agent import Usage
@@ -433,7 +431,8 @@ class TaskSuggester(Suggester):
         if not value.strip():
             self.app.set_suggestion("")
             return None
-        quick = suggest.complete_command(value) or suggest.continue_task(value)
+        history = self.app.history() if self.app.history else []
+        quick = suggest.quick(value, history)
         if quick is not None:
             self.app.set_suggestion(quick.source)
             return quick.text
@@ -467,6 +466,7 @@ class HauhauDashboard(App):
         should_exit: Callable[[], bool],
         stats: Callable[[], dict[str, Any]],
         propose: Callable[[str], str | None] | None = None,
+        history: Callable[[], list[str]] | None = None,
     ) -> None:
         super().__init__()
         self.ui = ui
@@ -475,6 +475,7 @@ class HauhauDashboard(App):
         self.should_exit = should_exit
         self.stats = stats
         self.propose = propose
+        self.history = history
         self.suggestion_source = ""
         self._ai_timer: Any = None
         self._panel_drawn: tuple | None = None
@@ -670,7 +671,8 @@ class HauhauDashboard(App):
             return
         # A keyword answer is already on the line; asking the model as well would
         # spend a second of CPU to overwrite a suggestion that cost nothing.
-        if suggest.complete_command(event.value) or suggest.continue_task(event.value):
+        history = self.history() if self.history else []
+        if suggest.quick(event.value, history):
             return
         self._ai_timer = self.set_timer(AI_DELAY, lambda: self._ask_model(event.value))
 
@@ -802,4 +804,3 @@ def available() -> bool:
     except ImportError:
         return False
     return True
-

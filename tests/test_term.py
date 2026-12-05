@@ -111,9 +111,7 @@ class TestEchoFilter(unittest.TestCase):
 class ScriptedShell(T.PtyShell):
     """A pty-less shell: the test feeds the bytes the shell would print."""
 
-    def __init__(
-        self, chunks: list[bytes], *, readable: bool = True, die_when_empty: bool = False
-    ) -> None:
+    def __init__(self, chunks: list[bytes], *, readable: bool = True, die_when_empty: bool = False) -> None:
         super().__init__(cwd="/tmp", shell="/bin/sh")
         self.chunks = list(chunks)
         self.written: list[bytes] = []
@@ -409,7 +407,6 @@ class TestAppHeadless(unittest.IsolatedAsyncioTestCase):
 
         def close(self) -> None:
             self.closed = True
-
 
     async def type_line(self, pilot, text: str) -> None:
         """Put the whole line in the prompt, then submit it.

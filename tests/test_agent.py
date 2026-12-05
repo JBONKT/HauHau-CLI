@@ -10,9 +10,13 @@ from hauhau.agent import (
     UI,
     Agent,
     asks_instead_of_acting,
+    cites_tool,
     commands_to_run,
     is_continue_cue,
+    is_greeting,
+    narrates_checklist,
     offers_to_act,
+    recover_written_call,
     says_it_cannot,
     written_instead_of_called,
 )
@@ -48,14 +52,23 @@ def make_registry(log: list) -> Registry:
         log.append(args.get("text"))
         return ok(f"echoed {args.get('text')}")
 
-    return Registry([
-        Tool("echo", "Echo text back.", {"type": "object", "properties": {"text": {"type": "string"}},
-                                           "required": ["text"]}, echo),
-        Tool("boom", "Always raises.", {"type": "object", "properties": {}},
-             lambda args: (_ for _ in ()).throw(RuntimeError("kaboom"))),
-        Tool("denied", "Always fails cleanly.", {"type": "object", "properties": {}},
-             lambda args: fail("nope")),
-    ])
+    return Registry(
+        [
+            Tool(
+                "echo",
+                "Echo text back.",
+                {"type": "object", "properties": {"text": {"type": "string"}}, "required": ["text"]},
+                echo,
+            ),
+            Tool(
+                "boom",
+                "Always raises.",
+                {"type": "object", "properties": {}},
+                lambda args: (_ for _ in ()).throw(RuntimeError("kaboom")),
+            ),
+            Tool("denied", "Always fails cleanly.", {"type": "object", "properties": {}}, lambda args: fail("nope")),
+        ]
+    )
 
 
 class SpyUI(UI):
@@ -409,19 +422,27 @@ class TestRepeatedCall(unittest.TestCase):
             self.runs += 1
             return fail("permission denied")
 
-        registry = Registry([
-            Tool("denied", "Always fails.", {"type": "object", "properties": {}}, fails),
-            Tool("echo", "Echoes.", {"type": "object", "properties": {"text": {"type": "string"}}},
-                 lambda args: ok(f"echoed {args.get('text')}")),
-        ])
+        registry = Registry(
+            [
+                Tool("denied", "Always fails.", {"type": "object", "properties": {}}, fails),
+                Tool(
+                    "echo",
+                    "Echoes.",
+                    {"type": "object", "properties": {"text": {"type": "string"}}},
+                    lambda args: ok(f"echoed {args.get('text')}"),
+                ),
+            ]
+        )
         return Agent(self.cfg, FakeClient(completions), registry, brain=None, audit=audit)
 
     def test_the_same_failing_call_runs_once(self) -> None:
-        agent = self._agent([
-            tool_call(name="denied", args="{}", call_id="a"),
-            tool_call(name="denied", args="{}", call_id="b"),
-            reply("jag kommer inte åt filen"),
-        ])
+        agent = self._agent(
+            [
+                tool_call(name="denied", args="{}", call_id="a"),
+                tool_call(name="denied", args="{}", call_id="b"),
+                reply("jag kommer inte åt filen"),
+            ]
+        )
         text = agent.run_turn("läs filen")
 
         self.assertEqual(self.runs, 1, "the second identical call must not run")
@@ -433,21 +454,25 @@ class TestRepeatedCall(unittest.TestCase):
         self.assertIn("load the matching skill", skipped[0]["content"])
 
     def test_whitespace_differences_are_still_the_same_call(self) -> None:
-        agent = self._agent([
-            tool_call(name="denied", args='{"a": 1}', call_id="a"),
-            tool_call(name="denied", args='{ "a":  1 }', call_id="b"),
-            reply("klart"),
-        ])
+        agent = self._agent(
+            [
+                tool_call(name="denied", args='{"a": 1}', call_id="a"),
+                tool_call(name="denied", args='{ "a":  1 }', call_id="b"),
+                reply("klart"),
+            ]
+        )
         agent.run_turn("go")
         self.assertEqual(self.runs, 1)
         self.assertEqual(agent.skipped_repeats, 1)
 
     def test_a_different_call_after_a_failure_still_runs(self) -> None:
-        agent = self._agent([
-            tool_call(name="denied", args="{}", call_id="a"),
-            tool_call(name="echo", args='{"text":"hi"}', call_id="b"),
-            reply("klart"),
-        ])
+        agent = self._agent(
+            [
+                tool_call(name="denied", args="{}", call_id="a"),
+                tool_call(name="echo", args='{"text":"hi"}', call_id="b"),
+                reply("klart"),
+            ]
+        )
         agent.run_turn("go")
         self.assertEqual(self.runs, 1)
         self.assertEqual(agent.skipped_repeats, 0)
@@ -455,31 +480,38 @@ class TestRepeatedCall(unittest.TestCase):
     def test_a_repeat_after_success_is_allowed(self) -> None:
         # A file can change between two identical reads, so only failures are
         # remembered.
-        agent = self._agent([
-            tool_call(name="echo", args='{"text":"hi"}', call_id="a"),
-            tool_call(name="echo", args='{"text":"hi"}', call_id="b"),
-            reply("klart"),
-        ])
+        agent = self._agent(
+            [
+                tool_call(name="echo", args='{"text":"hi"}', call_id="a"),
+                tool_call(name="echo", args='{"text":"hi"}', call_id="b"),
+                reply("klart"),
+            ]
+        )
         agent.run_turn("go")
         self.assertEqual(agent.skipped_repeats, 0)
 
     def test_the_skip_is_audited(self) -> None:
         audit = FakeAudit()
-        agent = self._agent([
-            tool_call(name="denied", args="{}", call_id="a"),
-            tool_call(name="denied", args="{}", call_id="b"),
-            reply("klart"),
-        ], audit=audit)
+        agent = self._agent(
+            [
+                tool_call(name="denied", args="{}", call_id="a"),
+                tool_call(name="denied", args="{}", call_id="b"),
+                reply("klart"),
+            ],
+            audit=audit,
+        )
         agent.run_turn("go")
         self.assertIn("tool.repeat_skipped", [e["event"] for e in audit.events])
 
     def test_the_next_turn_starts_clean(self) -> None:
-        agent = self._agent([
-            tool_call(name="denied", args="{}", call_id="a"),
-            reply("turn one"),
-            tool_call(name="denied", args="{}", call_id="b"),
-            reply("turn two"),
-        ])
+        agent = self._agent(
+            [
+                tool_call(name="denied", args="{}", call_id="a"),
+                reply("turn one"),
+                tool_call(name="denied", args="{}", call_id="b"),
+                reply("turn two"),
+            ]
+        )
         agent.run_turn("go")
         agent.run_turn("go again")
         self.assertEqual(self.runs, 2, "a new turn may retry what failed in the last one")
@@ -534,20 +566,21 @@ class TestDetectors(unittest.TestCase):
         self.assertFalse(asks_instead_of_acting(long_answer), "a real answer that ends in ?")
 
     def test_swedish_modal_word_order_is_recognised(self) -> None:
-        for text in ("Det kan jag inte.", "Det kan jag tyvärr inte just nu.",
-                     "Jag kan inte hitta filen.", "Jag vet inte hur man gör.",
-                     "Jag har inte tillgång till den mappen."):
+        for text in (
+            "Det kan jag inte.",
+            "Det kan jag tyvärr inte just nu.",
+            "Jag kan inte hitta filen.",
+            "Jag vet inte hur man gör.",
+            "Jag har inte tillgång till den mappen.",
+        ):
             self.assertTrue(says_it_cannot(text), text)
 
     def test_pasted_commands_are_detected(self) -> None:
-        for text in ("Kör det här:\n```bash\ndu -sh * | sort -rh\n```",
-                     "```sh\nls -la\n```",
-                     "```zsh\ndf -h\n```"):
+        for text in ("Kör det här:\n```bash\ndu -sh * | sort -rh\n```", "```sh\nls -la\n```", "```zsh\ndf -h\n```"):
             self.assertTrue(commands_to_run(text), text)
 
     def test_prose_and_other_fences_are_not_commands(self) -> None:
-        for text in ("Klart, disken är full.", "```python\nprint(1)\n```",
-                     "```\nplain fence\n```", ""):
+        for text in ("Klart, disken är full.", "```python\nprint(1)\n```", "```\nplain fence\n```", ""):
             self.assertFalse(commands_to_run(text), text)
 
     def test_ordinary_answers_are_not_refusals(self) -> None:
@@ -569,11 +602,13 @@ class TestAutonomy(AgentTestCase):
         self.assertNotIn("ask only as a last resort", agent.system_prompt("hi"))
 
     def test_a_question_is_answered_by_acting(self) -> None:
-        client = FakeClient([
-            reply("Vill du att jag listar diskarna?"),
-            tool_call(name="echo", args='{"text":"df -h"}'),
-            reply("Klart: diskarna är listade."),
-        ])
+        client = FakeClient(
+            [
+                reply("Vill du att jag listar diskarna?"),
+                tool_call(name="echo", args='{"text":"df -h"}'),
+                reply("Klart: diskarna är listade."),
+            ]
+        )
         ui = SpyUI()
         agent = self.make_agent(client, ui=ui)
         text = agent.run_turn("kolla diskarna")
@@ -584,6 +619,49 @@ class TestAutonomy(AgentTestCase):
         self.assertIn("instead of acting", client.calls[1]["messages"][-1]["content"])
         self.assertEqual(self.log, ["df -h"], "the nudge made it use a tool")
         self.assertIn("working out what was meant", " ".join(ui.statuses))
+
+    def test_a_greeting_is_not_turned_into_work(self) -> None:
+        client = FakeClient([reply("Yo, what's up?")])
+        agent = self.make_agent(client)
+        text = agent.run_turn("Hello!")
+        self.assertEqual(text, "Yo, what's up?")
+        self.assertEqual(agent.nudges_this_turn, 0)
+        self.assertEqual(len(client.calls), 1)
+        self.assertTrue(is_greeting("Hello!"))
+        self.assertFalse(is_greeting("hello, check the disk"))
+        self.assertFalse(
+            cites_tool(
+                "The skills folder is the answer.",
+                "#130 [procedural] score=0.98 Long-term memory is tier long. /promote writes the file.",
+            )
+        )
+        self.assertTrue(
+            cites_tool(
+                "Long-term memory is tier long.",
+                "#130 [procedural] score=0.98 Long-term memory is tier long. /promote writes the file.",
+            )
+        )
+        self.assertTrue(cites_tool("ProductVersion:\t\t27.2.1", "ProductVersion:\t\t27.2.1\nBuildVersion:\t\t25A362"))
+
+    def test_an_invented_stdout_is_run_for_real(self) -> None:
+        fake = 'ralph:\n{"tool":"echo","text":"df -h","stdout":"Filesystem Size Used Avail\\n/dev/sda1 50G 15G 35G"}'
+        self.assertEqual(recover_written_call(fake, {"echo"})[:2], ("echo", {"text": "df -h"}))
+        self.assertEqual(recover_written_call(fake, {"echo"})[2], "fake")
+        self.assertEqual(
+            recover_written_call('{"tool":"echo","text":"df -h"}', {"echo"})[:2],
+            ("echo", {"text": "df -h"}),
+        )
+        client = FakeClient([reply(fake), reply("35G free")])
+        ui = SpyUI()
+        agent = self.make_agent(client, ui=ui)
+        text = agent.run_turn("Hello!")
+        self.assertEqual(text, "35G free")
+        self.assertEqual(self.log, ["df -h"])
+        self.assertTrue(any("not from a tool" in status for status in ui.statuses))
+        transcript = " ".join(
+            message.get("content", "") for message in agent.messages if isinstance(message.get("content"), str)
+        )
+        self.assertNotIn("/dev/sda1", transcript)
 
     def test_the_nudge_is_audited(self) -> None:
         audit = FakeAudit()
@@ -596,10 +674,12 @@ class TestAutonomy(AgentTestCase):
         self.assertEqual(audit.events[0]["count"], 1)
 
     def test_saying_it_cannot_triggers_the_stuck_nudge(self) -> None:
-        client = FakeClient([
-            reply("Det kan jag inte."),
-            reply("Nu löste jag det: paketet heter ripgrep."),
-        ])
+        client = FakeClient(
+            [
+                reply("Det kan jag inte."),
+                reply("Nu löste jag det: paketet heter ripgrep."),
+            ]
+        )
         agent = self.make_agent(client)
         text = agent.run_turn("hitta ripgrep i hemkatalogen")
 
@@ -613,10 +693,12 @@ class TestAutonomy(AgentTestCase):
         The words come back from a tool, not from the model giving up, and the
         extra step it caused rewrote a complete reply.
         """
-        client = FakeClient([
-            tool_call(name="echo", args='{"text":"Kan du inte repetera felet kan du inte veta"}'),
-            reply("Reglerna: kan du inte repetera felet kan du inte veta att det är fixat."),
-        ])
+        client = FakeClient(
+            [
+                tool_call(name="echo", args='{"text":"Kan du inte repetera felet kan du inte veta"}'),
+                reply("Reglerna: kan du inte repetera felet kan du inte veta att det är fixat."),
+            ]
+        )
         agent = self.make_agent(client)
         text = agent.run_turn("läs reglerna")
 
@@ -625,11 +707,13 @@ class TestAutonomy(AgentTestCase):
 
     def test_a_pasted_command_is_nudged_into_running_it(self) -> None:
         audit = FakeAudit()
-        client = FakeClient([
-            reply("Låt oss kolla.\n```bash\ndu -sh /Users/johan/* | sort -rh | head\n```"),
-            tool_call(name="echo", args='{"text":"du -sh"}'),
-            reply("Största mappen är ~/Documents."),
-        ])
+        client = FakeClient(
+            [
+                reply("Låt oss kolla.\n```bash\ndu -sh /Users/johan/* | sort -rh | head\n```"),
+                tool_call(name="echo", args='{"text":"du -sh"}'),
+                reply("Största mappen är ~/Documents."),
+            ]
+        )
         agent = Agent(self.cfg, client, make_registry(self.log), brain=None, audit=audit)
         text = agent.run_turn("vad tar upp disken")
 
@@ -639,10 +723,12 @@ class TestAutonomy(AgentTestCase):
         self.assertIn("instead of running it", client.calls[1]["messages"][-1]["content"])
 
     def test_a_question_after_a_failed_tool_call_is_kept(self) -> None:
-        client = FakeClient([
-            tool_call(name="denied", args="{}"),
-            reply("Filen gick inte att läsa - ska jag försöka med sudo?"),
-        ])
+        client = FakeClient(
+            [
+                tool_call(name="denied", args="{}"),
+                reply("Filen gick inte att läsa - ska jag försöka med sudo?"),
+            ]
+        )
         agent = self.make_agent(client)
         text = agent.run_turn("läs filen")
 
@@ -651,11 +737,13 @@ class TestAutonomy(AgentTestCase):
         self.assertEqual(len(client.calls), 2, "a real obstacle must reach the user")
 
     def test_a_question_after_a_successful_tool_call_is_nudged(self) -> None:
-        client = FakeClient([
-            tool_call(name="echo", args='{"text":"a"}'),
-            reply("Vilken katalog vill du att jag tittar i?"),
-            reply("Klart: /Users/johan/Documents är störst."),
-        ])
+        client = FakeClient(
+            [
+                tool_call(name="echo", args='{"text":"a"}'),
+                reply("Vilken katalog vill du att jag tittar i?"),
+                reply("Klart: /Users/johan/Documents är störst."),
+            ]
+        )
         agent = self.make_agent(client)
         text = agent.run_turn("vad tar upp disken")
 
@@ -663,8 +751,9 @@ class TestAutonomy(AgentTestCase):
         self.assertEqual(agent.nudges_this_turn, 1)
 
     def test_nudges_are_capped_at_two(self) -> None:
-        client = FakeClient([reply("Vill du att jag gör det?"), reply("Vill du att jag gör det?"),
-                             reply("Vill du att jag gör det?")])
+        client = FakeClient(
+            [reply("Vill du att jag gör det?"), reply("Vill du att jag gör det?"), reply("Vill du att jag gör det?")]
+        )
         agent = self.make_agent(client)
         text = agent.run_turn("gör det")
 
@@ -682,9 +771,7 @@ class TestAutonomy(AgentTestCase):
         self.assertEqual(agent.nudges_this_turn, 0)
 
     def test_the_nudge_does_not_leak_into_history_or_the_next_turn(self) -> None:
-        client = FakeClient([reply("Vill du att jag kollar?"),
-                             reply("Klart."),
-                             reply("Klart igen.")])
+        client = FakeClient([reply("Vill du att jag kollar?"), reply("Klart."), reply("Klart igen.")])
         agent = self.make_agent(client)
         agent.run_turn("kolla läget")
         agent.run_turn("igen")
@@ -693,14 +780,15 @@ class TestAutonomy(AgentTestCase):
             self.assertNotIn("instead of acting", str(msg.get("content") or ""))
         self.assertNotIn("instead of acting", client.calls[2]["messages"][-1]["content"])
 
-
     def test_an_offer_before_any_work_is_done_instead(self) -> None:
         audit = FakeAudit()
-        client = FakeClient([
-            reply("Disken är full till 91%. Ska jag rensa cachen?"),
-            tool_call(name="echo", args='{"text":"rm -rf ~/Library/Caches/x"}'),
-            reply("Klart: cachen är rensad, 4,2 GB fritt."),
-        ])
+        client = FakeClient(
+            [
+                reply("Disken är full till 91%. Ska jag rensa cachen?"),
+                tool_call(name="echo", args='{"text":"rm -rf ~/Library/Caches/x"}'),
+                reply("Klart: cachen är rensad, 4,2 GB fritt."),
+            ]
+        )
         ui = SpyUI()
         agent = Agent(self.cfg, client, make_registry(self.log), brain=None, audit=audit, ui=ui)
         text = agent.run_turn("disken är full")
@@ -712,10 +800,12 @@ class TestAutonomy(AgentTestCase):
         self.assertIn("asked permission", client.calls[1]["messages"][-1]["content"])
 
     def test_an_offer_after_work_is_left_to_the_user(self) -> None:
-        client = FakeClient([
-            tool_call(name="echo", args='{"text":"rm file"}'),
-            reply("Klart, filen är borta. Vill du att jag återställer den?"),
-        ])
+        client = FakeClient(
+            [
+                tool_call(name="echo", args='{"text":"rm file"}'),
+                reply("Klart, filen är borta. Vill du att jag återställer den?"),
+            ]
+        )
         agent = self.make_agent(client)
         text = agent.run_turn("ta bort filen")
 
@@ -724,11 +814,13 @@ class TestAutonomy(AgentTestCase):
 
     def test_a_call_written_as_text_is_asked_for_again(self) -> None:
         audit = FakeAudit()
-        client = FakeClient([
-            reply('let me check\n```json\n{"tool_name": "echo", "params": {"text": "git status"}}\n```'),
-            tool_call(name="echo", args='{"text":"git status"}'),
-            reply("Klart: repot är rent."),
-        ])
+        client = FakeClient(
+            [
+                reply('let me check\n```json\n{"tool_name": "echo", "params": {"text": "git status"}}\n```'),
+                tool_call(name="echo", args='{"text":"git status"}'),
+                reply("Klart: repot är rent."),
+            ]
+        )
         ui = SpyUI()
         agent = Agent(self.cfg, client, make_registry(self.log), brain=None, audit=audit, ui=ui)
         text = agent.run_turn("kolla repot")
@@ -756,9 +848,11 @@ class TestDetectorFalsePositives(unittest.TestCase):
     """A detector that fires on ordinary prose costs a step and misleads."""
 
     def test_an_answer_with_a_closing_offer_is_not_a_question(self) -> None:
-        for text in ("Klart, filen är borta. Vill du att jag återställer den?",
-                     "Disken är full. Ska jag rensa cachen?",
-                     "Jag hittade 3 filer. Vilken vill du se?"):
+        for text in (
+            "Klart, filen är borta. Vill du att jag återställer den?",
+            "Disken är full. Ska jag rensa cachen?",
+            "Jag hittade 3 filer. Vilken vill du se?",
+        ):
             self.assertFalse(asks_instead_of_acting(text), text)
 
     def test_only_question_sentences_are_a_hand_back(self) -> None:
@@ -766,9 +860,11 @@ class TestDetectorFalsePositives(unittest.TestCase):
         self.assertTrue(asks_instead_of_acting("Vill du att jag kollar? Eller ska jag hoppa över?"))
 
     def test_a_quoted_error_is_not_the_agent_saying_it_cannot(self) -> None:
-        for text in ("Felet var 'unable to resolve host'; jag rättade DNS-posten.",
-                     "The build said unable to find crate, then I added it to Cargo.toml.",
-                     "`unable to` betyder att den inte hittade värden."):
+        for text in (
+            "Felet var 'unable to resolve host'; jag rättade DNS-posten.",
+            "The build said unable to find crate, then I added it to Cargo.toml.",
+            "`unable to` betyder att den inte hittade värden.",
+        ):
             self.assertFalse(says_it_cannot(text), text)
 
     def test_advice_containing_kan_inte_is_not_a_refusal(self) -> None:
@@ -802,26 +898,59 @@ class TestDetectorFalsePositives(unittest.TestCase):
         self.assertFalse(commands_to_run(text), "explaining a command is not handing it over")
 
     def test_offers_are_detected_in_both_languages(self) -> None:
-        for text in ("Disken är full. Ska jag rensa cachen?",
-                     "Klart, 3 filer kvar. Vill du att jag tar dem också?",
-                     "The cache is 4 GB. Shall I clear it?",
-                     "Two files match. Want me to delete them?"):
+        for text in (
+            "Disken är full. Ska jag rensa cachen?",
+            "Klart, 3 filer kvar. Vill du att jag tar dem också?",
+            "The cache is 4 GB. Shall I clear it?",
+            "Two files match. Want me to delete them?",
+        ):
             self.assertTrue(offers_to_act(text), text)
 
     def test_plain_answers_and_questions_are_not_offers(self) -> None:
-        for text in ("Klart, filen är borta.", "Vilken fil menar du?",
-                     "Det kan jag inte.", ""):
+        for text in ("Klart, filen är borta.", "Vilken fil menar du?", "Det kan jag inte.", ""):
             self.assertFalse(offers_to_act(text), text)
 
     def test_a_written_out_call_is_recognised(self) -> None:
-        for text in ('```json\n{"tool_name": "shell", "params": {"cmd": "df -h"}}\n```',
-                     '```\n{"name": "shell", "arguments": {"cmd": "df -h"}}\n```'):
+        for text in (
+            '```json\n{"tool_name": "shell", "params": {"cmd": "df -h"}}\n```',
+            '```\n{"name": "shell", "arguments": {"cmd": "df -h"}}\n```',
+        ):
             self.assertTrue(written_instead_of_called(text), text)
 
+    def test_a_narrated_job_is_not_an_answer(self) -> None:
+        self.assertTrue(narrates_checklist("Job start: Berätta en saga.\nJob done."))
+        self.assertFalse(narrates_checklist("Jobb klart."))
+        self.assertFalse(narrates_checklist("Det var en gång en räv."))
+
+    def test_a_shell_colon_line_is_a_call(self) -> None:
+        found = recover_written_call("shell: ls /Users/johan/Documents/hauhau-cli", {"shell"})
+        self.assertIsNotNone(found)
+        self.assertEqual(found[0], "shell")
+        self.assertEqual(found[2], "shell")
+        self.assertTrue(found[1]["cmd"].startswith("ls "))
+        written = recover_written_call(
+            'webbsok{url:<|"|>https://www.google.com/search?q=dack&hl=sv<|"|>}',
+            {"web_fetch"},
+        )
+        self.assertEqual(written[0], "web_fetch")
+        self.assertIn("google.com/search", written[1]["url"])
+        glued = recover_written_call("shell:ls /Users/johan/Documents/hauhau-cli", {"shell"})
+        self.assertIsNotNone(glued)
+        self.assertTrue(glued[1]["cmd"].startswith("ls "))
+        buried = recover_written_call(
+            "Hostname är inte känt utan att köra kommandot `shell hostname`.",
+            {"shell"},
+        )
+        self.assertIsNotNone(buried)
+        self.assertEqual(buried[1]["cmd"], "hostname")
+
     def test_prose_about_tool_calls_is_not_a_written_call(self) -> None:
-        for text in ("Ett anrop skickas som en tool_call, inte som text.",
-                     'Ett anrop ser ut som {"name": "shell", "arguments": {}} i JSON.',
-                     "Klart.", ""):
+        for text in (
+            "Ett anrop skickas som en tool_call, inte som text.",
+            'Ett anrop ser ut som {"name": "shell", "arguments": {}} i JSON.',
+            "Klart.",
+            "",
+        ):
             self.assertFalse(written_instead_of_called(text), text)
 
     def test_continue_cues_are_recognised(self) -> None:
@@ -839,14 +968,10 @@ class TestTurnIntegrity(AgentTestCase):
             raise KeyboardInterrupt
 
         agent = self.make_agent(FakeClient([]))
-        agent.registry = Registry(
-            [Tool("boom", "Interrupts.", {"type": "object", "properties": {}}, interrupted)]
-        )
+        agent.registry = Registry([Tool("boom", "Interrupts.", {"type": "object", "properties": {}}, interrupted)])
         agent.messages.append({"role": "user", "content": "go"})
         agent._record_assistant(
-            Completion(
-                tool_calls=[ToolCall(id="c1", name="boom", arguments="{}")], finish_reason="tool_calls"
-            )
+            Completion(tool_calls=[ToolCall(id="c1", name="boom", arguments="{}")], finish_reason="tool_calls")
         )
 
         with self.assertRaises(KeyboardInterrupt):
@@ -858,20 +983,25 @@ class TestTurnIntegrity(AgentTestCase):
 
     def test_auditing_non_string_arguments_does_not_raise(self) -> None:
         audit = FakeAudit()
-        client = FakeClient([
-            Completion(tool_calls=[ToolCall(id="c1", name="echo", arguments={"text": "hi"})],
-                       finish_reason="tool_calls"),
-            reply("done"),
-        ])
+        client = FakeClient(
+            [
+                Completion(
+                    tool_calls=[ToolCall(id="c1", name="echo", arguments={"text": "hi"})], finish_reason="tool_calls"
+                ),
+                reply("done"),
+            ]
+        )
         agent = Agent(self.cfg, client, make_registry(self.log), brain=None, audit=audit)
         self.assertEqual(agent.run_turn("go"), "done")
         self.assertEqual([e["event"] for e in audit.events], ["tool"])
 
     def test_a_failed_tool_stops_every_nudge(self) -> None:
-        client = FakeClient([
-            tool_call(name="denied", args="{}"),
-            reply("Jag kan inte läsa filen - den kräver root."),
-        ])
+        client = FakeClient(
+            [
+                tool_call(name="denied", args="{}"),
+                reply("Jag kan inte läsa filen - den kräver root."),
+            ]
+        )
         agent = self.make_agent(client)
         text = agent.run_turn("läs filen")
 
@@ -978,9 +1108,7 @@ class TestSlotReport(AgentTestCase):
         from hauhau.util import estimate_tokens
 
         slots = sum(value for label, value in rows.items() if label not in ("history", "tool schemas"))
-        self.assertEqual(slots, sum(
-            estimate_tokens(block) for _label, block in agent._prompt_slots("hej")
-        ))
+        self.assertEqual(slots, sum(estimate_tokens(block) for _label, block in agent._prompt_slots("hej")))
         self.assertGreaterEqual(slots, estimate_tokens(prompt) - 5)
 
     def test_the_labels_follow_the_prompt_order(self) -> None:
@@ -1006,8 +1134,14 @@ class TestSkillRouter(AgentTestCase):
     def _skill(self, name="caddy-bana", triggers=("caddy", "dfsf")):
         from hauhau.skills import Skill
 
-        return Skill(name=name, description="bilen", body="MODELL 17, 0x714", path=Path(f"/tmp/{name}/SKILL.md"),
-                     allowed_tools=(), triggers=triggers)
+        return Skill(
+            name=name,
+            description="bilen",
+            body="MODELL 17, 0x714",
+            path=Path(f"/tmp/{name}/SKILL.md"),
+            allowed_tools=(),
+            triggers=triggers,
+        )
 
     def _agent(self, router="hint", audit=None):
         self.cfg.skills.router = router
@@ -1019,7 +1153,8 @@ class TestSkillRouter(AgentTestCase):
         agent._routed = agent._route_skill("vilken adress har klustret i min caddy?")
         prompt = agent.system_prompt("vilken adress har klustret i min caddy?")
         self.assertIn("skill `caddy-bana`", prompt)
-        self.assertTrue(prompt.rstrip().endswith("which subject they meant."))
+        self.assertIn("not computer, shell, or web_fetch", prompt)
+        self.assertTrue(prompt.rstrip().endswith("which subject the user meant."))
 
     def test_load_mode_injects_the_body(self) -> None:
         agent = self._agent(router="load")
@@ -1110,27 +1245,40 @@ class TestPersistence(AgentTestCase):
         self.assertEqual(agent.messages, [])
         self.assertEqual(agent.summary, "")
 
+
 class TestParallelInterrupt(AgentTestCase):
     """Every announced call needs an answer, even when the turn is cut short."""
 
     def test_calls_after_an_interrupted_one_are_answered_too(self) -> None:
-        client = FakeClient([
-            Completion(
-                tool_calls=[
-                    ToolCall(id="c1", name="echo", arguments='{"text":"ett"}'),
-                    ToolCall(id="c2", name="boom", arguments="{}"),
-                    ToolCall(id="c3", name="echo", arguments='{"text":"tre"}'),
-                ],
-                finish_reason="tool_calls",
-            )
-        ])
+        client = FakeClient(
+            [
+                Completion(
+                    tool_calls=[
+                        ToolCall(id="c1", name="echo", arguments='{"text":"ett"}'),
+                        ToolCall(id="c2", name="boom", arguments="{}"),
+                        ToolCall(id="c3", name="echo", arguments='{"text":"tre"}'),
+                    ],
+                    finish_reason="tool_calls",
+                )
+            ]
+        )
         agent = self.make_agent(client)
-        agent.registry = Registry([
-            Tool("echo", "Echo text back.", {"type": "object", "properties": {}},
-                 lambda args: ok(f"echoed {args.get('text')}")),
-            Tool("boom", "Interrupts.", {"type": "object", "properties": {}},
-                 lambda args: (_ for _ in ()).throw(KeyboardInterrupt)),
-        ])
+        agent.registry = Registry(
+            [
+                Tool(
+                    "echo",
+                    "Echo text back.",
+                    {"type": "object", "properties": {}},
+                    lambda args: ok(f"echoed {args.get('text')}"),
+                ),
+                Tool(
+                    "boom",
+                    "Interrupts.",
+                    {"type": "object", "properties": {}},
+                    lambda args: (_ for _ in ()).throw(KeyboardInterrupt),
+                ),
+            ]
+        )
 
         with self.assertRaises(KeyboardInterrupt):
             agent.run_turn("kör de tre")
@@ -1155,9 +1303,11 @@ class TestMidTurnCompression(AgentTestCase):
         ]
 
         self.assertTrue(agent.compress_if_needed())
-        self.assertEqual([m["role"] for m in agent.messages],
-                         ["user", "assistant", "tool", "assistant", "tool"],
-                         "the transcript shape must survive: ids and order unchanged")
+        self.assertEqual(
+            [m["role"] for m in agent.messages],
+            ["user", "assistant", "tool", "assistant", "tool"],
+            "the transcript shape must survive: ids and order unchanged",
+        )
         self.assertEqual([m["tool_call_id"] for m in agent.messages if m["role"] == "tool"], ["a", "b"])
         self.assertLess(len(agent.messages[2]["content"]), 400)
         self.assertIn("dropped to fit the context", agent.messages[2]["content"])

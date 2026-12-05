@@ -81,16 +81,12 @@ class TestMemoryTools(unittest.TestCase):
         self.assertIn("text", result.content)
 
     def test_note_lesson_stores_a_procedure(self) -> None:
-        result = self.run_tool(
-            "note_lesson", lesson="Kör `llama-server --help` för att lista flaggorna."
-        )
+        result = self.run_tool("note_lesson", lesson="Kör `llama-server --help` för att lista flaggorna.")
         self.assertTrue(result.ok, result.content)
         self.assertIn("learned", result.content)
         hits = self.brain.recall("llama-server flaggor", k=3)
         self.assertTrue(any("--help" in hit.text for hit in hits), [h.text for h in hits])
-        self.assertEqual(
-            next(hit.kind for hit in hits if "--help" in hit.text), "procedural"
-        )
+        self.assertEqual(next(hit.kind for hit in hits if "--help" in hit.text), "procedural")
 
     def test_note_lesson_is_deduplicated(self) -> None:
         first = self.run_tool("note_lesson", lesson="Starta om backend med /model.")
@@ -113,7 +109,6 @@ class TestMemoryTools(unittest.TestCase):
         self.assertTrue(result.ok, result.content)
         self.assertIn("modeller/gguf", result.content)
         self.assertTrue(any(e.get("event") == "rag_query" for e in self.audit.tail(5)))
-
 
     def test_rag_write_rejects_an_unknown_kind(self) -> None:
         # The store silently relabelled a bogus kind "semantic", so the reply and
@@ -168,10 +163,9 @@ class TestSchemaIsCompact(unittest.TestCase):
     def test_the_real_registry_is_under_budget(self) -> None:
         # A guard, not a style rule: the whole reason to trim descriptions is that
         # prefill time on this machine is linear in these characters.
-        registry = Registry([
-            Tool(name, "d" * 40, {"type": "object", "properties": {}}, lambda a: ok("x"))
-            for name in ("a", "b")
-        ])
+        registry = Registry(
+            [Tool(name, "d" * 40, {"type": "object", "properties": {}}, lambda a: ok("x")) for name in ("a", "b")]
+        )
         self.assertLess(len(str(registry.schemas())), 400)
 
 
@@ -513,6 +507,7 @@ class TestSearch(ToolTestCase):
         result = self.run_tool("find", pattern="*.toml", path=str(self.root))
         self.assertIn("target.toml", result.content)
 
+
 class TestToolHardening(ToolTestCase):
     """Reproducers for the tool-layer bugs the audit found.
 
@@ -524,7 +519,7 @@ class TestToolHardening(ToolTestCase):
     def test_non_utf8_output_is_kept_not_raised(self) -> None:
         # subprocess(...) with text=True raised UnicodeDecodeError after the
         # command had already run, so the work happened with no audit entry.
-        result = self.run_tool("shell", cmd="printf \'ok\\xff\\xfe done\\n\'")
+        result = self.run_tool("shell", cmd="printf 'ok\\xff\\xfe done\\n'")
         self.assertTrue(result.ok, result.content)
         self.assertIn("ok", result.content)
         self.assertTrue(any(e.get("event") == "shell" for e in self.audit.tail(5)))
@@ -893,4 +888,3 @@ class TestReadFileLimit(unittest.TestCase):
         self.assertEqual(integer({"limit": "50"}, "limit", 2000, maximum=20_000), 50)
         with self.assertRaises(BadArgument):
             integer({"limit": 1_000_000}, "limit", 2000, maximum=20_000)
-

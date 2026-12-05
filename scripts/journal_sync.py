@@ -44,8 +44,7 @@ def paths() -> tuple[Path, Path, Path]:
     return cfg.journal_path, cfg.data_dir / "logs", cfg  # type: ignore[return-value]
 
 
-def plist(label: str, program: list[str], *, interval: int | None, calendar: tuple[int, int] | None,
-          out: Path) -> str:
+def plist(label: str, program: list[str], *, interval: int | None, calendar: tuple[int, int] | None, out: Path) -> str:
     args = "".join(f"        <string>{part}</string>\n" for part in program)
     schedule = ""
     if interval:
@@ -101,8 +100,7 @@ def install() -> int:
         target = agents_dir() / f"{label}.plist"
         target.write_text(plist(label, program, **options), encoding="utf-8")
         subprocess.run(["launchctl", "unload", str(target)], capture_output=True, check=False)
-        done = subprocess.run(["launchctl", "load", str(target)], capture_output=True, text=True,
-                              check=False)
+        done = subprocess.run(["launchctl", "load", str(target)], capture_output=True, text=True, check=False)
         state = "loaded" if done.returncode == 0 else f"failed: {done.stderr.strip()}"
         print(f"{label}: {state} ({target})")
     print(f"journal: {journal_path}")

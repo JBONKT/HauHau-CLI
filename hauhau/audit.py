@@ -201,9 +201,7 @@ class Audit:
             with contextlib.suppress(OSError), self.path.open("r", encoding="utf-8") as handle:
                 found = any(known in line for line in handle)
             if not found:
-                problems.append(
-                    f"tail truncated: the anchor's last record ({known}) is not in the log"
-                )
+                problems.append(f"tail truncated: the anchor's last record ({known}) is not in the log")
         return problems
 
     def log(self, event: str, **fields: Any) -> None:

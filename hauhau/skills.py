@@ -27,11 +27,12 @@ DESCRIPTION_CHARS = 180
 # like an answer to a small model, which then skips the tool call that would have
 # produced the fact.
 TRIGGER_CHARS = 130
-# What one skill costs in the prompt, all in: name, routing words and cue. At
-# ~80 characters a 27-skill index stays near 600 tokens, which is the budget
-# that measured best on this machine.
+# What one skill costs in the prompt, all in: name, routing words and cue. The
+# line stays short on purpose. Full descriptions at ~990 tokens dropped /eval
+# from 14/15 to 7/15. Eighty of these 80-character lines fit in ~2000 tokens,
+# which is the ceiling the 32k context was raised to hold.
 INDEX_LINE_CHARS = 80
-MAX_LISTED = 40
+MAX_LISTED = 80
 
 # The sentence a description ends with - "Use when …" - is the routing cue the
 # index exists for, so a clip keeps it and shortens the front instead.
@@ -58,7 +59,7 @@ def _trigger_clause(line: str) -> str:
             return line
         index = lowered.rfind(". " + marker)
         if index != -1:
-            return line[index + 2:]
+            return line[index + 2 :]
     return ""
 
 
@@ -330,9 +331,8 @@ def prompt_block(skills: list[Skill]) -> str:
     if not skills:
         return ""
     lines = [
-        "Skills: procedures installed on this machine. Load the matching one with the skill "
-        "tool *before* acting - but a skill says *how*, and only a tool call says *what*: for "
-        "any fact about the system, call the tool first. Never answer a lookup from this list."
+        "Skills: load the matching one with the skill tool *before* acting. "
+        "A skill says *how*. Only a tool call says *what*. Never answer a lookup from this list."
     ]
     shown = skills[:MAX_LISTED]
     lines.extend(f"- {s.index_line()}" for s in shown)
@@ -364,26 +364,29 @@ def route(query: str, skills: list[Skill]) -> Skill | None:
     the runner-up outright: two plausible skills is a question for the model,
     not a coin flip by the router.
     """
-    folded = _fold(query)
-    words = set(_WORD.findall(folded))
+    query_fold = _fold(query)
+    words = set(_WORD.findall(query_fold))
     if not words:
         return None
     # How many skills claim each trigger, counted once: recomputing the set for
     # every other skill inside the loop made route() quadratic (31.6 ms at 300
     # skills, measured).
-    folded = [{_fold(term) for term in skill.triggers if term} for skill in skills]
+    claims_per_skill = [{_fold(term) for term in skill.triggers if term} for skill in skills]
     owners: dict[str, int] = {}
-    for claims in folded:
+    for claims in claims_per_skill:
         for term in claims:
             owners[term] = owners.get(term, 0) + 1
     scores: list[tuple[float, Skill]] = []
-    for skill, claims in zip(skills, folded, strict=True):
+    for skill, claims in zip(skills, claims_per_skill, strict=True):
         if not claims:
             continue
         shared = max(owners.get(term, 0) for term in claims)
         score = 0.0
         for term in claims:
-            hit = term in words if " " not in term else term in folded
+            # Multi-word triggers match as a phrase in the full query, not as a
+            # membership test against the list of claim-sets (the old `folded`
+            # name was overwritten and made phrase hits impossible).
+            hit = term in words if " " not in term else term in query_fold
             if hit:
                 score += 1.0 / math.log(2 + max(shared, 1))
         if _fold(skill.name) in words:
@@ -402,7 +405,8 @@ def route(query: str, skills: list[Skill]) -> Skill | None:
 def route_hint(skill: Skill) -> str:
     """One line that tells the model which skill this question is about."""
     return (
-        f"This question is about skill `{skill.name}`. Your first call must be the skill tool "
-        f"with name `{skill.name}`; it holds the answer and the file paths. Answering from the "
-        "description above is wrong, and so is asking the user which subject they meant."
+        f"This question is about skill `{skill.name}`. Your first tool call MUST be the skill tool "
+        f"with name `{skill.name}` (and no other tool first — not computer, shell, or web_fetch). "
+        "The skill body holds the answer and paths. Answering from the index description is wrong; "
+        "do not ask which subject the user meant."
     )

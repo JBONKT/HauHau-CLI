@@ -10,6 +10,7 @@ dependencies = [
 
 [project.scripts]
 hauhau = "hauhau.cli:main"
+ralph = "hauhau.ralph_cli:main"
 
 [project.optional-dependencies]
 dev = ["ruff>=0.6"]

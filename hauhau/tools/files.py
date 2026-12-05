@@ -253,7 +253,8 @@ def build(cfg, audit, confirm=None) -> list[Tool]:
         return ok(f"replaced {count if replace_all else 1} occurrence(s) in {path}")
 
     def list_dir(args: dict) -> ToolResult:
-        path = _resolve(text(args, "path", "."), cfg.workspace)
+        # Default "." so "list the cwd" does not need the model to invent a path.
+        path = _resolve(text(args, "path", ".") or ".", cfg.workspace)
         if not path.is_dir():
             return fail(f"list_dir: not a directory: {path}")
         show_all = flag(args, "all")
@@ -309,9 +310,7 @@ def build(cfg, audit, confirm=None) -> list[Tool]:
         ),
         Tool(
             name="edit_file",
-            description=(
-                "Replace an exact string in a file. 'old' must match exactly once unless replace_all is set."
-            ),
+            description=("Replace an exact string in a file. 'old' must match exactly once unless replace_all is set."),
             parameters={
                 "type": "object",
                 "properties": {
@@ -326,11 +325,16 @@ def build(cfg, audit, confirm=None) -> list[Tool]:
         ),
         Tool(
             name="list_dir",
-            description="List the entries of a directory with sizes.",
+            description="List directory entries with sizes. path defaults to the workspace (.).",
             parameters={
                 "type": "object",
-                "properties": {"path": {"type": "string"}, "all": {"type": "boolean"}},
-                "required": ["path"],
+                "properties": {
+                    "path": {
+                        "type": "string",
+                        "description": "Directory to list; omit or use . for the workspace/cwd",
+                    },
+                    "all": {"type": "boolean"},
+                },
             },
             fn=list_dir,
         ),

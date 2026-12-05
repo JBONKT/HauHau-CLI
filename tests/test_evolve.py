@@ -30,9 +30,7 @@ class FakeClient:
 class TestJudge(unittest.TestCase):
     def test_tool_task_passes_on_the_expected_tool(self) -> None:
         task = Task("t", "list files", ("list_dir", "shell"))
-        result = run_suite(
-            FakeClient(tool="list_dir"), (task,), system_prompt="x", tools=None
-        )
+        result = run_suite(FakeClient(tool="list_dir"), (task,), system_prompt="x", tools=None)
         self.assertEqual(result.score, 1.0)
         self.assertEqual(result.failures, [])
 
@@ -62,9 +60,7 @@ class TestJudge(unittest.TestCase):
     def test_wrong_arguments_fail_a_tool_task(self) -> None:
         """Picking shell is not enough if the command is not the right one."""
         task = Task("t", "how much disk is free", ("shell",), args_contains=("df",))
-        good = Completion(
-            content="", tool_calls=[ToolCall(id="c1", name="shell", arguments='{"cmd":"df -h"}')]
-        )
+        good = Completion(content="", tool_calls=[ToolCall(id="c1", name="shell", arguments='{"cmd":"df -h"}')])
 
         def client(completion):
             class C:
@@ -74,9 +70,7 @@ class TestJudge(unittest.TestCase):
             return C()
 
         self.assertEqual(run_suite(client(good), (task,), system_prompt="x", tools=None).score, 1.0)
-        wrong = Completion(
-            content="", tool_calls=[ToolCall(id="c1", name="shell", arguments='{"cmd":"echo hi"}')]
-        )
+        wrong = Completion(content="", tool_calls=[ToolCall(id="c1", name="shell", arguments='{"cmd":"echo hi"}')])
         result = run_suite(client(wrong), (task,), system_prompt="x", tools=None)
         self.assertEqual(result.score, 0.0)
         self.assertIn("wrong command", result.failures[0][1])
@@ -401,6 +395,20 @@ class TestJudgeIsNotSubstring(unittest.TestCase):
         right = Completion(content="", tool_calls=[ToolCall(id="c", name="shell", arguments='{"cmd": "ls ."}')])
         self.assertFalse(_judge(task, wrong)[0])
         self.assertTrue(_judge(task, right)[0])
+
+    def test_list_dir_passes_with_any_path(self) -> None:
+        task = Task(
+            "list-files",
+            "List the files in the current directory.",
+            tools_any=("list_dir", "shell"),
+            args_contains=("ls", ".", "list", "path"),
+        )
+        for args in ('{"path":"."}', '{"path":"/users/johan/hauhau-cli"}', "{}"):
+            ok, _ = _judge(
+                task,
+                Completion(content="", tool_calls=[ToolCall(id="c", name="list_dir", arguments=args)]),
+            )
+            self.assertTrue(ok, args)
 
 
 class TestHillClimbAdoption(unittest.TestCase):

@@ -104,8 +104,20 @@ def apply_active_prompt(cfg, prompts: PromptStore) -> int | None:
 
 class Repl:
     def __init__(
-        self, cfg, client, manager, brain, learner, agent, audit, ui, session_path,
-        prompts: PromptStore | None = None, profile=None, journal=None, skills=None,
+        self,
+        cfg,
+        client,
+        manager,
+        brain,
+        learner,
+        agent,
+        audit,
+        ui,
+        session_path,
+        prompts: PromptStore | None = None,
+        profile=None,
+        journal=None,
+        skills=None,
     ) -> None:
         self.cfg = cfg
         self.prompts = prompts or PromptStore(cfg.data_dir / "evolve" / "prompts")
@@ -149,6 +161,10 @@ class Repl:
             "/remember": self.cmd_remember,
             "/forget": self.cmd_forget,
             "/learn": self.cmd_learn,
+            "/sleep": self.cmd_sleep,
+            "/promote": self.cmd_promote,
+            "/review": self.cmd_review,
+            "/policy": self.cmd_policy,
             "/sync": self.cmd_sync,
             "/journal": self.cmd_journal,
             "/brief": self.cmd_brief,
@@ -179,7 +195,7 @@ class Repl:
 
     def cmd_version(self, _arg: str) -> None:
         """Package version (same string as ``hauhau --version``)."""
-        note(self.console, f"hauhau {__version__}")
+        note(self.console, f"{_brand()} {__version__}")
 
     def cmd_status(self, _arg: str) -> None:
         """One screen, so a user does not have to ask four questions."""
@@ -329,13 +345,18 @@ class Repl:
             return self.agent.registry
         return factory(self.skills)
 
-
     def cmd_mem(self, arg: str) -> None:
         if self.brain is None:
             note(self.console, "memory is disabled (--no-brain)", WARN)
             return
         if arg.strip():
-            hits = self.brain.recall(arg.strip(), k=10)
+            query = arg.strip()
+            tier = "short"
+            if query.startswith("long "):
+                tier, query = "long", query[5:].strip()
+            elif query.startswith("all "):
+                tier, query = "all", query[4:].strip()
+            hits = self.brain.recall(query, k=10, tier=tier)
             if not hits:
                 note(self.console, f"nothing remembered about {arg.strip()!r}")
                 return
@@ -352,6 +373,9 @@ class Repl:
             ("total", str(stats["total"])),
             ("by kind", ", ".join(f"{k}={v}" for k, v in stats["by_kind"].items()) or "-"),
             ("with vectors", str(stats["with_embeddings"])),
+            ("short", str(stats.get("short", "-"))),
+            ("long", str(stats.get("long", "-"))),
+            ("closed", str(stats.get("closed", "-"))),
             ("database", f"{stats['db']} ({human_bytes(stats['db_bytes'])})"),
         ]
         if stats.get("embeddings_error"):
@@ -409,7 +433,42 @@ class Repl:
         removed = self.brain.store.forget(row_id)
         note(self.console, "forgotten" if removed else "no such memory", OK if removed else WARN)
 
-    def cmd_learn(self, _arg: str) -> None:
+    def cmd_promote(self, arg: str) -> None:
+        if self.brain is None:
+            note(self.console, "memory is disabled (--no-brain)", WARN)
+            return
+        try:
+            row_id = int(arg.strip())
+        except ValueError:
+            note(self.console, "usage: /promote <id>", WARN)
+            return
+        path = self.brain.promote(row_id)
+        note(self.console, path or "no such memory", OK if path else WARN)
+
+    def cmd_sleep(self, _arg: str) -> None:
+        if self.brain is None:
+            note(self.console, "memory is disabled (--no-brain)", WARN)
+            return
+        made = self.brain.sleep()
+        note(self.console, f"consolidated {made} episode groups into long-term notes", OK if made else WARN)
+
+    def cmd_learn(self, arg: str) -> None:
+        word = arg.strip().lower()
+        if word == "pause":
+            self.agent.ralph.pause()
+            note(self.console, "learning paused — /learn resume to turn it back on")
+            return
+        if word == "resume":
+            self.agent.ralph.resume()
+            note(self.console, "learning resumed")
+            return
+        if word == "reset":
+            self.agent.ralph.reset()
+            note(self.console, "session learning reset — policy and typing patterns cleared")
+            return
+        if self.agent.ralph.paused:
+            note(self.console, "learning is paused — /learn resume to distil again", WARN)
+            return
         if self.brain is None:
             note(self.console, "memory is disabled (--no-brain)", WARN)
             return
@@ -432,6 +491,18 @@ class Repl:
         for draft, (row_id, created) in zip(drafts, written, strict=False):
             mark = "new" if created else "merged"
             self.console.print(Text(f"  [{draft.kind}/{mark} #{row_id}] {draft.text}", style="green"), markup=False)
+
+    def cmd_review(self, _arg: str) -> None:
+        note_text = self.agent.ralph.last_note
+        note(self.console, note_text or "no review yet — a failed step writes one")
+
+    def cmd_policy(self, _arg: str) -> None:
+        changes = self.agent.ralph.recent_changes()
+        if not changes:
+            note(self.console, "no policy changes yet")
+            return
+        for line in changes:
+            note(self.console, line)
 
     # --- auto-tuning and prompt evolution -------------------------------
     def _eval_tasks(self):
@@ -647,8 +718,7 @@ class Repl:
             note(self.console, f"nothing was measured. {stopped}", WARN)
             return
         rows = [
-            (trial.candidate, f"{trial.score:.1f} tok/s", "✓ adopted" if trial.adopted else "kept")
-            for trial in trials
+            (trial.candidate, f"{trial.score:.1f} tok/s", "✓ adopted" if trial.adopted else "kept") for trial in trials
         ]
         data_table(self.console, "Tuning trials", ["setting", "speed", "result"], rows, no_wrap=2)
         if adopted:
@@ -688,9 +758,7 @@ class Repl:
         schemas = self.agent.registry.schemas()
 
         def run(text: str):
-            return run_suite(
-                self.client, tasks, system_prompt=self._eval_prompt_text(text), tools=schemas
-            )
+            return run_suite(self.client, tasks, system_prompt=self._eval_prompt_text(text), tools=schemas)
 
         with Progress(self.console, "scoring the current prompt…") as progress:
             try:
@@ -963,9 +1031,7 @@ class Repl:
             note(self.console, "no tool calls in the log yet", WARN)
             return
         table = []
-        for name, (ok_count, fail_count) in sorted(
-            counts.items(), key=lambda pair: pair[1][1], reverse=True
-        ):
+        for name, (ok_count, fail_count) in sorted(counts.items(), key=lambda pair: pair[1][1], reverse=True):
             total = ok_count + fail_count
             table.append(
                 [
@@ -1051,8 +1117,7 @@ class Repl:
             return
         if arg.strip() in ("--list", "list"):
             rows = [
-                [str(index), copy.name, str(original)]
-                for index, (copy, original) in enumerate(pairs[:10], start=1)
+                [str(index), copy.name, str(original)] for index, (copy, original) in enumerate(pairs[:10], start=1)
             ]
             data_table(self.console, "Snapshots", ["#", "copy", "original"], rows, no_wrap=2)
             note(self.console, "/undo <number> puts one back")
@@ -1143,11 +1208,7 @@ class Repl:
             stats = journal.stats()
             by_source = ", ".join(f"{k} {v}" for k, v in dict(stats["by_source"]).items()) or "empty"
             newest = stats["newest"]
-            last = (
-                time.strftime("%Y-%m-%d %H:%M", time.localtime(float(newest)))
-                if newest
-                else "never"
-            )
+            last = time.strftime("%Y-%m-%d %H:%M", time.localtime(float(newest))) if newest else "never"
             self._table(
                 "journal",
                 [
@@ -1189,9 +1250,13 @@ def _flag_tokens(option) -> list[str]:
     return [token for token in value if isinstance(token, str) and token.startswith("-")]
 
 
+def _brand() -> str:
+    return "ralph" if os.environ.get("HAUHAU_PERSONA", "").lower() == "ralph" else "hauhau"
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        prog="hauhau",
+        prog=_brand(),
         description="Conversational, self-learning CLI agent on a local Gemma GGUF.",
     )
     parser.add_argument("prompt", nargs="*", help="run a single turn and exit")
@@ -1271,7 +1336,8 @@ def _session_path(cfg, resume: str | None) -> tuple[Path, str | None]:
     if resume == "last":
         root = cfg.sessions_dir.resolve()
         existing = sorted(
-            candidate for candidate in cfg.sessions_dir.glob("*.json")
+            candidate
+            for candidate in cfg.sessions_dir.glob("*.json")
             if candidate.is_file() and not candidate.is_symlink() and root in candidate.resolve().parents
         )
         return (existing[-1], None) if existing else (fresh, None)
@@ -1345,9 +1411,7 @@ def _pick_interface(args) -> tuple[Any, Any, Any, str]:
         except ImportError as exc:
             raise _StartupError(2, str(exc)) from exc
         if not dashboard_available():  # pragma: no cover - import already checked
-            raise _StartupError(
-                2, "the dashboard needs textual: .venv/bin/pip install 'hauhau[tui]'"
-            )
+            raise _StartupError(2, "the dashboard needs textual: .venv/bin/pip install 'hauhau[tui]'")
         dashboard_ui = DashboardUI()
         return dashboard_ui.console, term_console, dashboard_ui, "dashboard"
     if full_screen:
@@ -1460,13 +1524,23 @@ class Runtime:
             note(self.console, f"resumed {self.agent.turn_count()} turns from {self.session_path.name}")
         self._banner()
         self.repl = Repl(
-            self.cfg, self.client, self.manager, self.brain, self.learner, self.agent, self.audit,
-            self.ui, self.session_path, prompts=self.prompts, profile=self.profile,
-            journal=self.journal, skills=self.skills,
+            self.cfg,
+            self.client,
+            self.manager,
+            self.brain,
+            self.learner,
+            self.agent,
+            self.audit,
+            self.ui,
+            self.session_path,
+            prompts=self.prompts,
+            profile=self.profile,
+            journal=self.journal,
+            skills=self.skills,
         )
         self.repl.registry_factory = self._build_registry
 
-    def _warn_skill_index(self, budget_chars: int = 2500) -> None:
+    def _warn_skill_index(self, budget_chars: int = 8000) -> None:
         """Say so at startup when the resident index has grown past its budget.
 
         Every skill costs prompt tokens on every turn, and a 27-skill index of full
@@ -1626,9 +1700,7 @@ class Runtime:
             self.repl.handle(text)
         except Exception as exc:  # a command bug must not end the session
             command = text.split(maxsplit=1)[0]
-            self.audit.log(
-                "command.error", command=command, error=f"{exc.__class__.__name__}: {exc}"
-            )
+            self.audit.log("command.error", command=command, error=f"{exc.__class__.__name__}: {exc}")
             error_panel(self.console, f"{command} failed: {exc}")
 
     def dashboard_stats(self) -> dict:
@@ -1645,9 +1717,7 @@ class Runtime:
         active = self.prompts.active_number()
         return {
             "name": self.cfg.agent.name,
-            "model": display_name(
-                Path(os.path.expanduser(self.cfg.model.gguf or "model.gguf")).stem, width=22
-            ),
+            "model": display_name(Path(os.path.expanduser(self.cfg.model.gguf or "model.gguf")).stem, width=22),
             "backend": self.cfg.model.server_url,
             "ctx": self.ctx_label(),
             "threads": f"{self.cfg.model.n_threads}t",
@@ -1683,14 +1753,12 @@ class Runtime:
         total = self.memory_count()
         return {
             "name": self.cfg.agent.name,
-            "model": display_name(
-                Path(os.path.expanduser(self.cfg.model.gguf or "model.gguf")).stem, width=18
-            ),
+            "model": display_name(Path(os.path.expanduser(self.cfg.model.gguf or "model.gguf")).stem, width=18),
             "ctx": self.ctx_label(),
             "threads": f"{self.cfg.model.n_threads}t",
             "ram": f"{self.profile.ram_gb:g} GB",
             "workspace": short_name(str(self.cfg.workspace), width=16),
-            "memories": f"{total} mem" if total is not None else "",
+            "memories": str(total) if total is not None else "",
             "state": "thinking…" if self.ui.busy else "ready",
         }
 
@@ -1870,6 +1938,7 @@ class Runtime:
             should_exit=lambda: not self.repl.running,
             stats=self.dashboard_stats,
             propose=propose,
+            history=lambda: self.agent.ralph.lines(),
         )
         try:
             window.run()
@@ -1896,9 +1965,7 @@ class Runtime:
     def _run_plain(self) -> int:
         history_file = self.cfg.data_dir / "history"
         history_file.parent.mkdir(parents=True, exist_ok=True)
-        session = make_prompt_session(
-            history_file, self.toolbar, SlashCompleter(self.completions)
-        )
+        session = make_prompt_session(history_file, self.toolbar, SlashCompleter(self.completions))
         try:
             while self.repl.running:
                 try:
@@ -1929,7 +1996,7 @@ def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     if args.version:
         # Before config / server: version must work with a missing GGUF or config.
-        print(f"hauhau {__version__}")
+        print(f"{_brand()} {__version__}")
         return 0
     if args.bank:
         # Textual stays out of --plain and --version. Same reason the dashboard
@@ -1940,6 +2007,10 @@ def main(argv: list[str] | None = None) -> int:
             print(str(exc), file=sys.stderr)
             return 2
         return run_bank(args)
+    # A one-shot prompt must print on the terminal. The full-screen UI only
+    # shows what it has drawn while it is running, and a prompt exits before that.
+    if args.prompt:
+        args.plain = True
     interface = None
     try:
         interface = _pick_interface(args)
@@ -1963,18 +2034,20 @@ def main(argv: list[str] | None = None) -> int:
             for change in changes:
                 note(console, f"  {change}")
 
+    if _brand() == "ralph":
+        cfg.agent.name = "Ralph"
     runtime = Runtime(args, cfg, profile, console, interface[1], interface[2], interface[3])
     try:
         runtime.start()
     except _StartupError as stop:
-        error_panel(console, stop.message)
+        # The screen console buffers into a window that is not running yet, so
+        # a failure here used to exit with a blank terminal.
+        error_panel(make_console(), stop.message)
         return stop.code
 
     if args.prompt:
         return runtime.one_shot(" ".join(args.prompt).strip())
     return runtime.run()
-
-
 
 
 if __name__ == "__main__":

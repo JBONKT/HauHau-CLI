@@ -62,10 +62,7 @@ class TestCompose(BriefTestCase):
         self.assertIn("Pay the invoice", text)
 
     def test_a_completed_reminder_is_not_listed(self) -> None:
-        self.add(
-            Entry("reminders", "r1", "reminder", self.now + DAY, "Done already",
-                  meta={"completed": True})
-        )
+        self.add(Entry("reminders", "r1", "reminder", self.now + DAY, "Done already", meta={"completed": True}))
         self.assertNotIn("Done already", compose(self.journal, None, now=self.now))
 
     def test_an_upcoming_event_is_listed(self) -> None:

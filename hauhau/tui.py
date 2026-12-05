@@ -46,7 +46,7 @@ from rich.console import Console as RichConsole
 
 from .agent import Usage
 from .tools import ToolResult
-from .ui import ACCENT, MUTED_HEX, TOOLBAR_BG, result_preview, summarize_args
+from .ui import ACCENT, CODE_HEX, MUTED_HEX, TOOLBAR_BG, result_preview, summarize_args
 
 # prompt_toolkit parses its own inline styles: hex colours and "ansi..." names.
 # Rich's names ("green", "grey58") are rejected here - they became, of all
@@ -81,6 +81,19 @@ STYLE_BAR = f"bg:{TOOLBAR_BG} fg:{MUTED_HEX}"
 STYLE_BAR_NAME = f"bg:{TOOLBAR_BG} bold fg:{ACCENT}"
 STYLE_BAR_KEY = f"bg:{TOOLBAR_BG} fg:{MUTED_HEX}"
 
+# Inline Markdown of an answer. The model writes ``**bold**``, backticked code and
+# fenced blocks constantly; a transcript that repeats the markers reads as a
+# Markdown file rather than as an answer. The markers are consumed into styles
+# while the text streams, so the state lives here and not in a per-chunk regex.
+STYLE_BOLD = "bold"
+STYLE_CODE = f"fg:{CODE_HEX}"
+STYLE_CODE_BOLD = f"bold fg:{CODE_HEX}"
+STYLE_FENCE = f"fg:{MUTED_HEX}"
+STYLE_HEADING = STYLE_BOLD
+FENCE = "```"
+BOLD = "**"
+BULLET = "•"
+
 # Fragments whose style starts with this prefix are right-aligned bubbles. The
 # wrapper consumes the marker; it must never reach the renderer, which would
 # reject an unknown style attribute.
@@ -97,6 +110,36 @@ SPINNER = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"
 PREVIEW_CHARS = 80
 
 _TOKEN = re.compile(r"\S+\s*|\s+")
+
+
+def _clip(text: str, width: int) -> str:
+    """``text`` cut to ``width`` cells, with an ellipsis when something was lost."""
+    if len(text) <= width:
+        return text
+    return text[: max(0, width - 1)].rstrip() + "…"
+
+
+def _bar(left: str, left_style: str, hints: tuple[str, ...], width: int) -> list[tuple[str, str]]:
+    """One chrome row exactly ``width`` wide: left text, a gap, a fitting hint."""
+    for hint in hints:
+        gap = width - len(left) - len(hint)
+        if gap >= 1:
+            return [(left_style, left), (STYLE_STATUS, " " * gap), (STYLE_STATUS, hint)]
+    text = _clip(left, width)
+    return [(left_style, text), (STYLE_STATUS, " " * max(0, width - len(text)))]
+
+
+def _fit_bar(metrics: list[str], left_style: str, hints: tuple[str, ...], width: int) -> list[tuple[str, str]]:
+    """A status row that gives up a metric before it clips one.
+
+    ``prompt 11`` is a lie and ``… · prom`` is a bug report; a shorter line is
+    neither. The hint shortens first, then the numbers go, oldest last.
+    """
+    for count in range(len(metrics), -1, -1):
+        left = " " + (" · ".join(metrics[:count]) if count else "ready")
+        if any(width - len(left) - len(hint) >= 1 for hint in hints):
+            return _bar(left, left_style, hints, width)
+    return _bar(" " + " · ".join(metrics), left_style, (), width)
 
 
 def _wrap_words(text: str, limit: int) -> list[str]:
@@ -239,6 +282,101 @@ class _Wrapper:
         self._emit(style, word)
 
 
+class _Inline:
+    """The inline Markdown of one answer block, styled as it streams.
+
+    A token boundary falls anywhere, so ``**`` and ``` ``` ``` are matched at any
+    offset and their state is kept between calls: matching per chunk would leave
+    half of every bold word with asterisks around it.
+
+    Inside a fence the text is literal - a shell snippet must not lose its
+    asterisks or its backticks - so only the fence markers themselves and the
+    language tag after them are consumed.
+    """
+
+    def __init__(self) -> None:
+        self.bold = False
+        self.code = False
+        self.fence = False
+        self.heading = False
+        self.line_start = True
+
+    def style(self) -> str:
+        if self.fence:
+            return STYLE_FENCE
+        if self.code:
+            return STYLE_CODE_BOLD if self.bold else STYLE_CODE
+        return STYLE_BOLD if self.bold else ""
+
+    def feed(self, text: str) -> list[tuple[str, str]]:
+        out: list[tuple[str, str]] = []
+        pending: list[str] = []
+
+        def flush() -> None:
+            if pending:
+                out.append((self.style(), "".join(pending)))
+                pending.clear()
+
+        index = 0
+        while index < len(text):
+            if text.startswith(FENCE, index):
+                flush()
+                self.fence = not self.fence
+                self.bold = self.code = self.heading = False
+                index += len(FENCE)
+                if self.fence:
+                    # The language tag is for the highlighter, not for the reader.
+                    while index < len(text) and text[index] != "\n":
+                        index += 1
+                continue
+            char = text[index]
+            if char == "\n":
+                flush()
+                out.append(("", "\n"))
+                self.line_start = True
+                if self.heading:
+                    self.heading = self.bold = False
+                self.code = False
+                index += 1
+                continue
+            if self.fence:
+                pending.append(char)
+                index += 1
+                continue
+            if text.startswith(BOLD, index):
+                flush()
+                self.bold = not self.bold
+                self.line_start = False
+                index += len(BOLD)
+                continue
+            if char == "`":
+                flush()
+                self.code = not self.code
+                self.line_start = False
+                index += 1
+                continue
+            if self.line_start and char == "#":
+                flush()
+                while index < len(text) and text[index] == "#":
+                    index += 1
+                if index < len(text) and text[index] == " ":
+                    index += 1
+                self.heading = self.bold = True
+                self.line_start = False
+                continue
+            if self.line_start and char in "-*" and text[index + 1 : index + 2] == " ":
+                flush()
+                pending.append(f"{BULLET} ")
+                index += 2
+                self.line_start = False
+                continue
+            pending.append(char)
+            if char != " ":
+                self.line_start = False
+            index += 1
+        flush()
+        return out
+
 
 class _Router(io.TextIOBase):
     """Feeds a rich Console's output into the chat window, line by line."""
@@ -287,6 +425,12 @@ class ScreenUI:
         self._stream_open = False
         self._reasoning_open = False
         self._after_tool = False
+        self._inline = _Inline()
+        # The welcome stands until the user has said something. Startup notes
+        # (config warnings, the prompt version) land in the transcript before the
+        # first turn, and they should not cost the only screen that explains the
+        # app to a newcomer.
+        self.first_turn = True
 
         self._router = _Router(self)
         self.console = RichConsole(
@@ -343,6 +487,7 @@ class ScreenUI:
         if self._stream_open or self._reasoning_open:
             self._push("", "\n")
         self._stream_open = self._reasoning_open = False
+        self._inline = _Inline()
 
     def invalidate(self) -> None:
         app = self.app
@@ -383,7 +528,8 @@ class ScreenUI:
                     self._push("", "\n")
                     self._after_tool = False
             self._stream_open = True
-            self._push(STYLE_ANSWER, text)
+            for style, chunk in self._inline.feed(text):
+                self._push(style, chunk)
 
         self._call(draw)
         self.invalidate()
@@ -469,6 +615,7 @@ class ScreenUI:
             self._break_line()
             self._push(RIGHT + STYLE_BUBBLE, text)
             self._push("", "\n\n")
+            self.first_turn = False
 
         self._call(draw)
         self.invalidate()
@@ -502,9 +649,7 @@ class ScreenApp:
         # multiline must be False: prompt_toolkit 3.0.53 defaults Buffer to
         # multiline, which makes Enter insert a newline and disables the
         # built-in accept-line binding.
-        self.input_buffer = Buffer(
-            accept_handler=self._on_enter, on_text_changed=self._on_typed, multiline=False
-        )
+        self.input_buffer = Buffer(accept_handler=self._on_enter, on_text_changed=self._on_typed, multiline=False)
 
         keys = KeyBindings()
 
@@ -565,9 +710,7 @@ class ScreenApp:
             wrap_lines=False,
         )
         input_window = Window(BufferControl(buffer=self.input_buffer), wrap_lines=False, dont_extend_height=True)
-        body = HSplit(
-            [header_window, self.chat_window, status_window, VSplit([glyph_window, input_window])]
-        )
+        body = HSplit([header_window, self.chat_window, status_window, VSplit([glyph_window, input_window])])
 
         self.app = Application(
             layout=Layout(body),
@@ -654,6 +797,34 @@ class ScreenApp:
         # Off the bottom: say where we are, in the same terms the keys use.
         return f"scrolled · {start + window}/{total}"
 
+    def _welcome(self, inner: int) -> list[list[tuple[str, str]]]:
+        """The empty transcript: what this is, where it runs, how to start.
+
+        An empty frame on the first screen says nothing and looks unfinished, so
+        the first turn gets the one-line invitation, the model it will answer
+        with and the two commands worth knowing. It disappears the moment there
+        is a conversation.
+        """
+        try:
+            stats = self.stats()
+        except Exception:
+            stats = {}
+        rows: list[list[tuple[str, str]]] = [
+            [],
+            [(STYLE_HEADER, _clip("Ask a question, or hand it a task.", inner))],
+            [(STYLE_ANSWER, _clip("It reads, runs and remembers - and keeps the receipts.", inner))],
+        ]
+        facts = " · ".join(str(stats[key]) for key in ("model", "ctx", "workspace") if stats.get(key))
+        if facts:
+            rows.extend([[], [(STYLE_NOTE, _clip(facts, inner))]])
+        rows.extend(
+            [
+                [],
+                [(STYLE_NOTE, _clip("/help lists the commands · /status for the session", inner))],
+            ]
+        )
+        return rows
+
     def _chat_view(self) -> list[tuple[str, str]]:
         """The one screenful of transcript the window shows, inside its frame."""
         width, _ = self._output_size()
@@ -661,6 +832,8 @@ class ScreenApp:
         framed = self._framed()
         inner = max(8, width - 4) if framed else max(8, width)
         lines = self._wrapper.wrap(self.ui.fragments, inner)
+        if self.ui.first_turn:
+            lines = self._welcome(inner) + lines
         window = max(1, rows - 2) if framed else rows
         self._chat_height = (len(lines), window)
         bottom = max(0, len(lines) - window)
@@ -695,7 +868,11 @@ class ScreenApp:
             row.append((STYLE_FRAME, " " * max(0, inner - used) + " │"))
             visible.append(row)
         if framed:
-            position = f"{start + 1}-{min(start + window, len(lines))} of {len(lines)}"
+            # Nothing has been asked yet, so there is no position to report:
+            # "1-8 of 8" over the welcome and three startup notes says nothing.
+            position = (
+                f"{start + 1}-{min(start + window, len(lines))} of {len(lines)}" if not self.ui.first_turn else ""
+            )
             visible.append([(STYLE_FRAME, self._rule("╰", "╯", width, position))])
 
         flat: list[tuple[str, str]] = []
@@ -745,15 +922,18 @@ class ScreenApp:
         return self._output_size()[0]
 
     def _header(self) -> list[tuple[str, str]]:
-        """One bar across the top: who is talking, on what, and how big it is."""
+        """One bar across the top: who is talking, on what, and how big it is.
+
+        Chips are dropped from the right when the terminal cannot hold them: a
+        chip clipped mid-word ("ctx 16") reads as a bug, one that is missing
+        reads as a shorter bar.
+        """
         try:
             stats = self.stats()
         except Exception:
             stats = {}
-        parts: list[tuple[str, str]] = [
-            (STYLE_BAR, " "),
-            (STYLE_BAR_NAME, str(stats.get("name", "Hauhau"))),
-        ]
+        width = self._width()
+        name = _clip(str(stats.get("name") or "Hauhau"), max(1, width - 2))
         chips = [
             (label, stats[key])
             for label, key in (
@@ -766,43 +946,40 @@ class ScreenApp:
             )
             if stats.get(key)
         ]
-        for label, value in chips:
-            parts.append((STYLE_BAR, f" · {label} {value}"))
-        used = sum(len(text) for _style, text in parts)
-        parts.append((STYLE_BAR, " " * max(0, self._width() - used - 1)))
-        parts.append((STYLE_BAR, " "))
+        while True:
+            parts: list[tuple[str, str]] = [(STYLE_BAR, " "), (STYLE_BAR_NAME, name)]
+            parts.extend((STYLE_BAR, f" · {label} {value}") for label, value in chips)
+            used = sum(len(text) for _style, text in parts)
+            if used <= width or not chips:
+                break
+            chips.pop()
+        parts.append((STYLE_BAR, " " * max(0, width - used)))
         return parts
 
     def _status(self) -> list[tuple[str, str]]:
         """Left: what the agent is doing. Right: the keys worth knowing."""
         ui = self.ui
         width = self._width()
+        hints = ("/help · PgUp scrolls · Ctrl-D quits ", "/help · ^D quits ", "^D ")
         if ui.busy:
-            left = f" {SPINNER[int(time.monotonic() * 12) % len(SPINNER)]} {ui.busy_label or 'working…'}"
-            left_style = f"fg:{ACCENT}"
-            right = "Ctrl-C stops "
-        elif ui.last_usage is not None:
-            usage = ui.last_usage
-            metrics: list[str] = []
-            if ui.last_elapsed:
-                metrics.append(f"{ui.last_elapsed:.1f}s")
-            if usage.completion_tokens:
-                metrics.append(f"{usage.completion_tokens} tok")
-            if usage.tok_per_second:
-                metrics.append(f"{usage.tok_per_second:.0f} tok/s")
-            if usage.prompt_tokens:
-                metrics.append(f"prompt {usage.prompt_tokens}")
-            left = " " + (" · ".join(metrics) if metrics else "ready")
-            left_style = STYLE_STATUS
-            right = "/help · PgUp scrolls · Ctrl-D quits "
-        else:
-            left = " ready"
-            left_style = STYLE_STATUS
-            right = "/help · PgUp scrolls · Ctrl-D quits "
+            spinner = SPINNER[int(time.monotonic() * 12) % len(SPINNER)]
+            left = f" {spinner} {ui.busy_label or 'working…'}"
+            return _bar(left, f"fg:{ACCENT}", ("Ctrl-C stops ", "^C stops ", ""), width)
+        if ui.last_usage is None:
+            return _fit_bar([], STYLE_STATUS, hints, width)
+        usage = ui.last_usage
+        metrics: list[str] = []
+        if ui.last_elapsed:
+            metrics.append(f"{ui.last_elapsed:.1f}s")
+        if usage.completion_tokens:
+            metrics.append(f"{usage.completion_tokens} tok")
+        if usage.tok_per_second:
+            metrics.append(f"{usage.tok_per_second:.0f} tok/s")
+        if usage.prompt_tokens:
+            metrics.append(f"prompt {usage.prompt_tokens}")
         if not ui.follow:
-            right = "scrolled up · PgDn or type to return "
-        gap = max(1, width - len(left) - len(right))
-        return [(left_style, left), (STYLE_STATUS, " " * gap), (STYLE_STATUS, right)]
+            hints = ("scrolled up · PgDn or type to return ", "PgDn to return ", "")
+        return _fit_bar(metrics, STYLE_STATUS, hints, width)
 
     def _glyph(self) -> list[tuple[str, str]]:
         if self.ui.busy:

@@ -25,7 +25,9 @@ hill-climb and gated prompt self-evolution. Soak testing is not built — see
 ### M1 Air 8 GB profile (2026-11-27) — complete
 
 Hardware-specific runtime work for this machine is **done and on `main`**
-([PR #1](https://github.com/JBONKT/HauHau-CLI/pull/1)):
+([PR #1](https://github.com/JBONKT/HauHau-CLI/pull/1)). A 2026-12-05 local
+drift (`n_ctx=48192`, q8 KV) was reverted to this profile and re-verified live:
+[config restore verification](docs/verification/verification-2026-12-05-config-restore.md).
 
 | Gate | Result |
 |---|---|
@@ -376,6 +378,13 @@ RAM.
 **Do not** enable KV-cache q8 (`-ctk q8_0 -ctv q8_0`) on this hardware: gen
 speed roughly halved in `/tune` trials. `--cache-reuse` is refused by the
 current `llama-server` build and is discarded by the tuner.
+
+**Do not** raise `model.n_ctx` far above 8192 on this 8 GB machine (including
+accidental values like `48192`). On 2026-12-05 uncommitted drift to that shape
+left `/health` dead until `config.toml` was restored to the table above and
+`llama-server` was restarted; health returned 200 and a sample
+`/v1/chat/completions` answered `hauhau-ok`. Write-up:
+[docs/verification/verification-2026-12-05-config-restore.md](docs/verification/verification-2026-12-05-config-restore.md).
 
 Load integration (unit suite + live multi-turn, 2026-11-27) held **~26 tok/s**
 through a 6-turn agent session (max ~2.6 s/turn), `/eval` 13/14, long-context

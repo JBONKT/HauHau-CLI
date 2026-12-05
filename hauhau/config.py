@@ -109,6 +109,7 @@ class BrainConfig:
 @dataclass
 class JournalConfig:
     """The second-brain journal: mails, messages, calls, events, reminders."""
+
     enabled: bool = True
     path: str = ""  # empty = <data_dir>/journal/journal.db
     mail_days: int = 7
@@ -257,13 +258,13 @@ def _apply(obj: Any, table: dict[str, Any], origin: str) -> list[str]:
             warnings.append(f"unknown setting {origin}{key}")
             continue
         spec = known[key]
-        default = spec.default if spec.default is not MISSING else (
-            spec.default_factory() if spec.default_factory is not MISSING else None
+        default = (
+            spec.default
+            if spec.default is not MISSING
+            else (spec.default_factory() if spec.default_factory is not MISSING else None)
         )
         if not _type_ok(default, value):
-            warnings.append(
-                f"{origin}{key} must be {_describe(default)}; ignoring {value!r}"
-            )
+            warnings.append(f"{origin}{key} must be {_describe(default)}; ignoring {value!r}")
             continue
         setattr(obj, key, float(value) if isinstance(default, float) and isinstance(value, int) else value)
     return warnings
@@ -306,15 +307,13 @@ def _sanity(cfg: Config) -> list[str]:
         cfg.skills.router = "hint"
     if cfg.model.server_url and not cfg.model.server_url.startswith(("http://", "https://")):
         warnings.append(
-            f"model.server_url should start with http:// (got {cfg.model.server_url!r}); "
-            "using http://127.0.0.1:8080"
+            f"model.server_url should start with http:// (got {cfg.model.server_url!r}); using http://127.0.0.1:8080"
         )
         cfg.model.server_url = "http://127.0.0.1:8080"
     problem = _url_problem(cfg.model.server_url)
     if problem:
         warnings.append(
-            f"model.server_url is not usable ({problem}): {cfg.model.server_url!r}; "
-            "using http://127.0.0.1:8080"
+            f"model.server_url is not usable ({problem}): {cfg.model.server_url!r}; using http://127.0.0.1:8080"
         )
         cfg.model.server_url = "http://127.0.0.1:8080"
     # llama_server and extra_args go straight into Popen's argv, and the config
@@ -341,17 +340,11 @@ def _binary_problems(cfg: Config) -> list[str]:
         cfg.model.llama_server = "llama-server"
         return warnings
     candidate = Path(binary).expanduser()
-    resolved = (
-        candidate.resolve() if candidate.is_absolute() else Path(shutil.which(binary) or "").resolve()
-    )
+    resolved = candidate.resolve() if candidate.is_absolute() else Path(shutil.which(binary) or "").resolve()
     inside = resolved and data_root in resolved.parents
     missing = candidate.is_absolute() and not (resolved.is_file() and os.access(resolved, os.X_OK))
     if inside or missing:
-        why = (
-            f"points inside the agent's own data dir ({data_root})"
-            if inside
-            else "is not an executable file"
-        )
+        why = f"points inside the agent's own data dir ({data_root})" if inside else "is not an executable file"
         warnings.append(f"model.llama_server {binary!r} {why}; using llama-server from $PATH")
         cfg.model.llama_server = "llama-server"
     kept: list[str] = []

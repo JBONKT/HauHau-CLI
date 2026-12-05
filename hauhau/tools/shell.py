@@ -138,10 +138,7 @@ def _refusal(cfg, audit, cmd: str, confirm) -> ToolResult | None:
         )
     if not confirm(cmd):
         audit.log("shell.declined", cmd=cmd)
-        return fail(
-            "shell: NOT RUN - the user declined this command. Nothing executed; "
-            "do not report any output."
-        )
+        return fail("shell: NOT RUN - the user declined this command. Nothing executed; do not report any output.")
     return None
 
 
@@ -224,6 +221,11 @@ def build(
                 return fail(f"shell: cwd is not a directory: {cwd}")
         else:
             cwd = str(cfg.workspace)
+            if not os.path.isdir(cwd):
+                return fail(
+                    f"shell: workspace is not a directory: {cwd}. "
+                    "Set [tools] workspace in config.toml to the repo, or pass cwd."
+                )
         timeout = number(args, "timeout", cfg.tools.shell_timeout, minimum=0.1, maximum=3600.0)
 
         refusal = _refusal(cfg, audit, cmd, confirm)

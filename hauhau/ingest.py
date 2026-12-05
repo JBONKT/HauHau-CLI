@@ -178,7 +178,7 @@ MAIL_SCRIPT = _script(
     "    repeat with m in (messages of inbox whose date received >= cutoff)",
     "        if n >= {limit} then exit repeat",
     "        set theRow to (id of m as string) & tab & my oneLine(sender of m) & tab"
-    ' & my oneLine(subject of m) & tab & ((date received of m) as \u00abclass isot\u00bb as string)',
+    " & my oneLine(subject of m) & tab & ((date received of m) as \u00abclass isot\u00bb as string)",
     "        set end of out to theRow",
     "        set n to n + 1",
     "    end repeat",
@@ -223,10 +223,9 @@ CALENDAR_SCRIPT = _script(
     'tell application "Calendar"',
     "    set out to {{}}",
     "    repeat with cal in calendars",
-    "        repeat with ev in (every event of cal whose start date >= startDate"
-    " and start date <= endDate)",
+    "        repeat with ev in (every event of cal whose start date >= startDate and start date <= endDate)",
     "            set theRow to my oneLine(summary of ev) & tab"
-    ' & ((start date of ev) as \u00abclass isot\u00bb as string)'
+    " & ((start date of ev) as \u00abclass isot\u00bb as string)"
     " & tab & my oneLine(name of cal) & tab & (uid of ev)",
     "            set end of out to theRow",
     "        end repeat",
@@ -239,9 +238,7 @@ CALENDAR_SCRIPT = _script(
 
 def fetch_calendar(days_back: int = 1, days_ahead: int = 14) -> Fetch:
     _ensure_app("Calendar")
-    output = run_applescript(
-        CALENDAR_SCRIPT.format(back=int(days_back), ahead=int(days_ahead)), timeout=120.0
-    )
+    output = run_applescript(CALENDAR_SCRIPT.format(back=int(days_back), ahead=int(days_ahead)), timeout=120.0)
     entries: list[Entry] = []
     for summary, start, cal, uid in rows_of(output, 4):
         entries.append(
@@ -270,12 +267,11 @@ REMINDERS_SCRIPT = _script(
     "        repeat with r in (every reminder of l whose completed is false)",
     '            set dueText to ""',
     "            try",
-    '                set dueText to ((due date of r) as \u00abclass isot\u00bb as string)',
+    "                set dueText to ((due date of r) as \u00abclass isot\u00bb as string)",
     "            end try",
     # A reminder reached through "every reminder of every list" does not know its
     # own list, so the list name is carried in from the outer loop.
-    "            set theRow to my oneLine(name of r) & tab & dueText & tab"
-    " & my oneLine(listName) & tab & (id of r)",
+    "            set theRow to my oneLine(name of r) & tab & dueText & tab & my oneLine(listName) & tab & (id of r)",
     "            set end of out to theRow",
     "        end repeat",
     "    end repeat",
@@ -405,8 +401,7 @@ def fetch_calls(since: float | None = None, limit: int = 300) -> Fetch:
                     external_id=f"call:{pk}",
                     kind="call",
                     ts=ts,
-                    title=f"{'outgoing' if outgoing else 'incoming'} call"
-                    f"{f' ({int(duration)}s)' if duration else ''}",
+                    title=f"{'outgoing' if outgoing else 'incoming'} call{f' ({int(duration)}s)' if duration else ''}",
                     body="",
                     people=[(address or "unknown").strip()],
                     meta={"outgoing": outgoing, "seconds": float(duration or 0), "type": call_type},

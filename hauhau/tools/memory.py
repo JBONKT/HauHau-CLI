@@ -25,8 +25,13 @@ def build(cfg, audit, brain) -> list[Tool]:
         # `or 0.5` turned an explicit 0 into 0.5: the least important memory
         # was stored with default weight.
         importance = number(args, "importance", 0.5, minimum=0.0, maximum=1.0)
+        replaces = args.get("replaces")
         try:
-            row_id, created = brain.remember(kind, body, tags, importance)
+            replaces = int(replaces) if replaces not in (None, "") else None
+        except (TypeError, ValueError):
+            return fail("rag_write: replaces must be a memory id")
+        try:
+            row_id, created = brain.remember(kind, body, tags, importance, replaces=replaces)
         except ValueError as exc:
             return fail(f"rag_write: {exc}")
         audit.log("rag_write", id=row_id, memory_kind=kind, created=created)
@@ -38,7 +43,10 @@ def build(cfg, audit, brain) -> list[Tool]:
             return fail("rag_query: 'query' must not be empty")
         # LIMIT -1 in SQLite means "no limit": a negative k dumped the whole brain.
         k = integer(args, "k", cfg.brain.top_k, minimum=1, maximum=50)
-        hits = brain.recall(query, k=k)
+        tier = text(args, "tier", "short").strip().lower() or "short"
+        if tier not in ("short", "long", "all"):
+            return fail("rag_query: tier must be short, long, or all")
+        hits = brain.recall(query, k=k, tier=tier)
         if not hits:
             return ok(f"nothing remembered about {query!r}")
         lines = [f"#{h.id} [{h.kind}] score={h.score:.2f} {h.text}" for h in hits]
@@ -104,6 +112,10 @@ def build(cfg, audit, brain) -> list[Tool]:
                     },
                     "tags": {"type": "string", "description": "comma-separated tags"},
                     "importance": {"type": "number", "description": "0.0-1.0"},
+                    "replaces": {
+                        "type": "integer",
+                        "description": "id of the memory this sentence corrects. The old row is closed, not deleted.",
+                    },
                 },
                 "required": ["text"],
             },
@@ -117,6 +129,11 @@ def build(cfg, audit, brain) -> list[Tool]:
                 "properties": {
                     "query": {"type": "string"},
                     "k": {"type": "integer", "description": "number of results"},
+                    "tier": {
+                        "type": "string",
+                        "enum": ["short", "long", "all"],
+                        "description": "short is the fast default. long is the permanent notes. all searches both.",
+                    },
                 },
                 "required": ["query"],
             },

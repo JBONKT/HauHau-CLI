@@ -39,6 +39,7 @@ def _score(value: object) -> float | None:
         return None
     return number if number == number and abs(number) != float("inf") else None
 
+
 # A floor and a ceiling, but the floor is relative: a rewrite that keeps the same
 # instructions in fewer words is a legitimate improvement, and rejecting it for
 # being 199 characters long (as a fixed 200 did) is an arbitrary loss.

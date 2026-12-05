@@ -52,7 +52,9 @@ COMMAND_HINTS: tuple[tuple[str, str], ...] = (
     ("/status", "model, context, memory, session"),
     ("/model", "list local models, or switch"),
     ("/mem", "what the agent remembers"),
-    ("/learn", "distil this session into memory"),
+    ("/learn", "distil this session, or pause / resume / reset learning"),
+    ("/review", "the last Ralph review of a failed step"),
+    ("/policy", "what the session decided to try next"),
     ("/sync", "pull mail, calendar, messages into the journal"),
     ("/journal", "ask the journal directly"),
     ("/brief", "the morning brief"),
@@ -124,6 +126,30 @@ def continue_task(value: str) -> Suggestion | None:
             rest = completion if completion.startswith(" ") else " " + completion
             return Suggestion(text=text + rest, completion=rest, source="keyword")
     return None
+
+
+def complete_pattern(value: str, history: list[str] | None) -> Suggestion | None:
+    """Finish a prefix with the continuation this session has typed most often."""
+    text = value.rstrip()
+    if len(text) < 3 or text.startswith("/"):
+        return None
+    counts: dict[str, int] = {}
+    for line in history or []:
+        if not line.startswith(text) or len(line) <= len(text):
+            continue
+        rest = line[len(text) :]
+        counts[rest] = counts.get(rest, 0) + 1
+    if not counts:
+        return None
+    rest = max(counts, key=lambda item: (counts[item], -len(item)))
+    if len(rest) > MAX_COMPLETION_CHARS:
+        rest = rest[: MAX_COMPLETION_CHARS - 1].rstrip() + "…"
+    return Suggestion(text=text + rest, completion=rest, source="pattern")
+
+
+def quick(value: str, history: list[str] | None = None) -> Suggestion | None:
+    """The suggestion to show while typing: command, then pattern, then keyword."""
+    return complete_command(value) or complete_pattern(value, history) or continue_task(value)
 
 
 def should_ask(value: str, *, min_chars: int = MIN_AI_CHARS) -> bool:

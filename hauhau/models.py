@@ -31,9 +31,7 @@ from .config import GGUF_SEARCH_DIRS, Config
 # Quantisation and container suffixes that say nothing about *which* model it is.
 # Matched against the whole stem before tokenising, because "Q4_K_M" is three
 # tokens once "-" and "_" split it.
-_QUANT_TAIL = re.compile(
-    r"(?i)[-_.](?:q\d+(?:[-_][a-z0-9]+)*|iq\d+(?:[-_][a-z0-9]+)*|bf16|f16|f32|fp16|nvfp4)$"
-)
+_QUANT_TAIL = re.compile(r"(?i)[-_.](?:q\d+(?:[-_][a-z0-9]+)*|iq\d+(?:[-_][a-z0-9]+)*|bf16|f16|f32|fp16|nvfp4)$")
 _NOISE = {"gguf", "uncensored", "instruct", "it", "chat", "base", "hf", "model"}
 
 
@@ -135,9 +133,7 @@ def resolve(cfg: Config, query: str) -> Entry:
         raise ModelError("give a model number, name or path")
     entries = catalog(cfg)
     if not entries:
-        raise ModelError(
-            "no .gguf files found in " + ", ".join(str(d) for d in _search_dirs(cfg))
-        )
+        raise ModelError("no .gguf files found in " + ", ".join(str(d) for d in _search_dirs(cfg)))
 
     for entry in entries:  # exact display name first
         if entry.name.lower() == text.lower():

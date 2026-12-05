@@ -7,9 +7,9 @@ allowed-tools: ["shell", "read_file"]
 
 # mac-system-triage
 
-This is a MacBook Air M1 with **8 GB** unified memory running a 3.2 GB GGUF. Most
+This is Johan's Mac with **16 GB** unified memory running a 3.2 GB GGUF. Most
 "the Mac is slow" reports are memory pressure, not the model. Measure before
-advising, and quote the number you saw.
+advising, and quote the number you saw. Do not reuse numbers from an older machine.
 
 ## One command per question
 
@@ -31,12 +31,8 @@ advising, and quote the number you saw.
 
 ## Reading the numbers on this machine
 
-- **Swap**: `sysctl -n vm.swapusage` answered `total = 3072.00M used = 1959.25M` with the
-  model loaded. Under ~1 GB used is normal; above ~2 GB the box is squeezing and
-  every turn gets slower.
-- **Battery**: `pmset -g batt` prints e.g. `-InternalBattery-0 (id=…) 54%; discharging; 3:34
-  remaining`. That "%" is charge, not health. Health is `MaxCapacity` from `ioreg`
-  (100 = 100% of design capacity); `CycleCount` 302 is a lightly used battery.
+- **Swap**: read `sysctl -n vm.swapusage` now. Above about 2 GB used, the machine is squeezing and turns get slower.
+- **Battery**: a desktop may have none. `pmset -g batt` "%" is charge, not health. Health is `MaxCapacity` from `ioreg`.
 - **Thermals**: `pmset -g therm` normally answers *"No thermal warning level has been
   recorded"*. That means nothing has throttled yet - it is a pass, not a failure.
 - **Disk**: `df -h /` lists `Avail`. 131 Gi available is fine; below ~10 Gi say so

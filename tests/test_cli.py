@@ -70,9 +70,15 @@ class ReplTestCase(unittest.TestCase):
         self.agent = Agent(self.cfg, self.client, registry, self.brain, self.audit, self.ui)
         self.session_path = self.cfg.sessions_dir / "s.json"
         self.repl = Repl(
-            self.cfg, self.client, FakeManager(), self.brain,
-            Learner(self.cfg, self.client, self.brain), self.agent,
-            self.audit, self.ui, self.session_path,
+            self.cfg,
+            self.client,
+            FakeManager(),
+            self.brain,
+            Learner(self.cfg, self.client, self.brain),
+            self.agent,
+            self.audit,
+            self.ui,
+            self.session_path,
         )
 
     def tearDown(self) -> None:
@@ -286,8 +292,10 @@ class TestEvolveCommands(ReplTestCase):
     def test_evolve_adopts_a_better_prompt(self) -> None:
         candidate = "You are {name}. Act first. " + "z" * 260
         scores = [SuiteResult(passed=3, total=12), SuiteResult(passed=8, total=12)]
-        with mock.patch("hauhau.cli.run_suite", side_effect=scores), \
-                mock.patch.object(self.repl.client, "chat", return_value=Completion(content=candidate)):
+        with (
+            mock.patch("hauhau.cli.run_suite", side_effect=scores),
+            mock.patch.object(self.repl.client, "chat", return_value=Completion(content=candidate)),
+        ):
             self.repl.handle("/evolve")
         output = self.text()
         self.assertIn("adopted v2", output)
@@ -297,8 +305,10 @@ class TestEvolveCommands(ReplTestCase):
 
     def test_evolve_keeps_the_prompt_on_a_regression(self) -> None:
         scores = [SuiteResult(passed=8, total=12), SuiteResult(passed=5, total=12)]
-        with mock.patch("hauhau.cli.run_suite", side_effect=scores), \
-                mock.patch.object(self.repl.client, "chat", return_value=Completion(content="y" * 400)):
+        with (
+            mock.patch("hauhau.cli.run_suite", side_effect=scores),
+            mock.patch.object(self.repl.client, "chat", return_value=Completion(content="y" * 400)),
+        ):
             self.repl.handle("/evolve")
         self.assertIn("kept the current prompt", self.text())
         self.assertEqual(self.repl.prompts.active_number(), 1, "only the seeded baseline exists")
@@ -319,8 +329,10 @@ class TestEvolveCommands(ReplTestCase):
         from hauhau.evolve.tune import get_value
 
         before = {key: get_value(self.cfg, key) for key in TUNABLE}
-        with mock.patch("hauhau.cli.benchmark", side_effect=lambda client: 30.0), \
-                mock.patch("hauhau.cli.benchmark_prompt", side_effect=lambda client: 30.0):
+        with (
+            mock.patch("hauhau.cli.benchmark", side_effect=lambda client: 30.0),
+            mock.patch("hauhau.cli.benchmark_prompt", side_effect=lambda client: 30.0),
+        ):
             self.repl.handle("/tune 3")
         after = {key: get_value(self.cfg, key) for key in TUNABLE}
         self.assertEqual(before, after, "no candidate beat the baseline, so nothing may change")
@@ -382,9 +394,7 @@ class TestSkillsCommand(ReplTestCase):
         self.assertIn("removed demo", self.text())
 
     def test_reload_builds_the_skill_tool_that_startup_never_had(self) -> None:
-        self.repl.registry_factory = lambda skills: build_registry(
-            self.cfg, self.audit, self.brain, skills=skills
-        )
+        self.repl.registry_factory = lambda skills: build_registry(self.cfg, self.audit, self.brain, skills=skills)
         self.assertNotIn("skill", self.agent.registry.names())
         folder = self.cfg.data_dir / "skills" / "later"
         folder.mkdir(parents=True)

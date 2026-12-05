@@ -31,9 +31,7 @@ class CatalogTestCase(unittest.TestCase):
         fake_gguf(self.models_dir / "LFM3-1.7B-Q4_K_M.gguf", size=2048)
         # The catalog scans the configured model's directory plus the defaults;
         # point the defaults at an empty directory so only our files are seen.
-        self._patch = unittest.mock.patch.object(
-            models, "GGUF_SEARCH_DIRS", (str(self.models_dir),)
-        )
+        self._patch = unittest.mock.patch.object(models, "GGUF_SEARCH_DIRS", (str(self.models_dir),))
         self._patch.start()
 
     def tearDown(self) -> None:
@@ -78,9 +76,7 @@ class CatalogTestCase(unittest.TestCase):
         self.assertEqual(models.resolve(self.cfg, "lfm3-1.7b").name, "LFM3-1.7B")
 
     def test_resolve_by_file_name(self):
-        self.assertEqual(
-            models.resolve(self.cfg, "LFM3-1.7B-Q4_K_M.gguf").name, "LFM3-1.7B"
-        )
+        self.assertEqual(models.resolve(self.cfg, "LFM3-1.7B-Q4_K_M.gguf").name, "LFM3-1.7B")
 
     def test_resolve_by_unique_fragment(self):
         self.assertEqual(models.resolve(self.cfg, "uncensored").name, "Gemma-4-E2B-Uncensored")

@@ -1,7 +1,7 @@
 ---
 name: caddy-bana
 description: "Johans bil: VW Caddy 2018 2.0 TDI DFSF (EA288/EDC17C64), MQ250 250 Nm, banbil: vrid, vikt, bromsar, fjädring, EGR/DPF/AdBlue. Använd när frågan gäller bilen, Caddyn, DFSF eller banbygge."
-triggers: ["caddy", "dfsf", "mq250", "edc17", "banbil", "banbygge", "varvtid"]
+triggers: ["caddy", "dfsf", "mq250", "edc17", "banbil", "banbygge", "varvtid", "instrument cluster", "can address"]
 allowed-tools: ["read_file", "grep", "shell", "list_dir"]
 ---
 
@@ -51,7 +51,7 @@ inte står ovan**; den är 311 rader och äter context.
 
 ## Läs rätt dokument innan du svarar i detalj
 
-Alla ligger i `/Users/johan/HauHau-CLI/docs/bil/`. Använd `read_file` — gissa aldrig.
+Alla ligger i `/Users/johan/Documents/hauhau-cli/docs/bil/`. Använd `read_file` — gissa aldrig.
 
 | Frågan gäller | Fil |
 |---|---|

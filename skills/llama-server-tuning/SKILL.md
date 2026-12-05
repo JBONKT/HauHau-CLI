@@ -1,6 +1,6 @@
 ---
 name: llama-server-tuning
-description: "llama-server 8 GB M1: flaggor, /health, /props, tok/s. Use for snabbare, n_ctx, ngl, startar inte."
+description: "llama-server on this 16 GB Mac: flags, /health, /props, tok/s. Use for snabbare, n_ctx, ngl, startar inte."
 triggers: ["llama-server", "ngl", "tok/s", "n_ctx", "flash"]
 allowed-tools: ["shell", "read_file", "grep"]
 ---
@@ -9,16 +9,17 @@ allowed-tools: ["shell", "read_file", "grep"]
 
 Binary: `/opt/homebrew/bin/llama-server` · model dir `~/modeller/gguf` (4.2 G total).
 Current model: `Gemma-4-E2B-Uncensored-HauhauCS-Aggressive-Q4_K_P.gguf` (3.2 GB),
-`n_ctx 8192`, `n_threads 4`, `n_gpu_layers -8` on an 8 GB M1.
+`n_ctx 32768`, `n_threads 4`, `n_gpu_layers -8` on this 16 GB Mac. KV is about 70 KB/token, so 32k is about 2.3 GB.
+A one-word check on 2026-12-01 did about 29 tok/s.
 
 ## Flags that matter here
 
 | Flag | Meaning on this box |
 |---|---|
-| `-m <gguf>` | weights; 3.2 GB of 8 GB unified |
-| `-c 8192` | context; KV cache grows with it. 16k + this model thrashed |
-| `-ngl -8` | offload all but the last 8 layers. **Measured**: ~26.3 tok/s vs 25.0 at `-ngl 99` |
-| `-t 4` | threads; M1 Air has 4 performance cores - more does not help |
+| `-m <gguf>` | weights; 3.2 GB on this 16 GB Mac |
+| `-c 16384` | context in config.toml. KV cache grows with it. Measure before raising it |
+| `-ngl -8` | offload all but the last 8 layers. Kept because it was faster than full offload on the previous 8 GB profile; re-measure with `/perf` before changing it |
+| `-t 4` | threads in config.toml. Measure before raising it |
 | `-fa on` | flash attention, faster prompt processing on Metal |
 | `-np 1` | one slot; auto parallel is 4 slots and multiplies the KV cache |
 | `-lm none` | stream weights from SSD instead of memory-mapping (RAM pressure) |

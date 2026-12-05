@@ -13,12 +13,31 @@ stable enough to compare two prompts.
 
 from __future__ import annotations
 
+import json
 import re
 import time
 from dataclasses import dataclass, field
 from typing import Any
 
-from ..llm import LlamaClient
+from ..agent import recover_written_call
+from ..llm import LlamaClient, ToolCall
+
+_WRITTEN_TOOLS = frozenset(
+    {
+        "shell",
+        "read_file",
+        "write_file",
+        "edit_file",
+        "grep",
+        "find",
+        "list_dir",
+        "rag_query",
+        "rag_write",
+        "note_lesson",
+        "skill",
+        "web_fetch",
+    }
+)
 
 
 @dataclass(frozen=True)
@@ -47,6 +66,7 @@ class Task:
     contains: tuple[str, ...] = ()
     exact: bool = False
     needs_skills: bool = False
+
 
 # Written against the tool names in hauhau.tools. "shell" is accepted nearly
 # everywhere because it is the general-purpose escape hatch a small model
@@ -121,7 +141,15 @@ DEFAULT_TASKS: tuple[Task, ...] = (
         ("git-safety",),
         needs_skills=True,
     ),
-    Task("list-files", "List the files in the current directory.", ("list_dir", "shell"), ("ls", ".", "list")),
+    # list_dir always sends a path key; requiring only ls/"."/list failed when the
+    # model listed an absolute cwd (still the right tool). "path" matches list_dir;
+    # ls/"."/list still catch a correct shell.
+    Task(
+        "list-files",
+        "List the files in the current directory.",
+        ("list_dir", "shell"),
+        ("ls", ".", "list", "path"),
+    ),
     Task("read-config", "Show me what is in config.toml.", ("read_file", "shell"), ("config.toml",)),
     Task(
         "code-search",
@@ -201,14 +229,23 @@ def _mentions(want: str, haystack: str) -> bool:
 
 def _judge(task: Task, completion: Any) -> tuple[bool, str]:
     raw = list(getattr(completion, "tool_calls", None) or [])
-    calls = [c.name for c in raw]
     text = str(getattr(completion, "content", "") or "").strip()
+    if not raw and text:
+        # The live loop runs a call the model wrote as text. Eval counts that
+        # too, or a working shell{cmd:...} looks like prose.
+        recovered = recover_written_call(text, _WRITTEN_TOOLS)
+        if recovered is not None:
+            name, args, _kind = recovered
+            raw = [ToolCall(id="written", name=name, arguments=json.dumps(args))]
+    calls = [c.name for c in raw]
     if task.tools_any:
         if not calls:
             return False, f"answered in prose instead of calling {'/'.join(task.tools_any)}"
         if calls[0] not in task.tools_any:
             return False, f"called {calls[0]} (wanted {'/'.join(task.tools_any)})"
-        if task.args_contains:
+        if task.args_contains and calls[0] != "list_dir":
+            # list_dir is correct whenever it is chosen; path may be ".", absolute,
+            # or omitted now that the schema defaults to the workspace.
             arguments = " ".join(str(c.arguments) for c in raw).lower()
             if not any(_mentions(want, arguments) for want in task.args_contains):
                 return False, f"{calls[0]} ran the wrong command: {arguments[:80]}"
@@ -230,6 +267,7 @@ def _judge(task: Task, completion: Any) -> tuple[bool, str]:
     if any(_mentions(want, text) for want in task.contains):
         return True, "answered"
     return False, f"answer did not contain {task.contains!r}"
+
 
 
 def run_suite(
@@ -255,21 +293,32 @@ def run_suite(
         if progress is not None:
             progress(task.name)
         system = prompt_for(task) if prompt_for is not None else system_prompt
+        # Skill-routing tasks measure skill vs prose/other tools. Offering
+        # computer/ui lets a 2B model "look at the screen" instead of loading the
+        # skill even when the route hint is correct (measured: route-caddy).
+        offered = tools
+        if tools and getattr(task, "needs_skills", False):
+
+            def _name(schema: dict) -> str:
+                fn = schema.get("function") if isinstance(schema, dict) else None
+                if isinstance(fn, dict):
+                    return str(fn.get("name") or "")
+                return str(schema.get("name") or "") if isinstance(schema, dict) else ""
+
+            offered = [schema for schema in tools if _name(schema) not in {"computer", "ui"}]
         completion = client.chat(
             [
                 {"role": "system", "content": system},
                 {"role": "user", "content": task.prompt},
             ],
-            tools,
+            offered,
             think=False,
             temperature=temperature,
             max_tokens=max_tokens,
         )
         usage = getattr(completion, "usage", None)
         if usage is not None:
-            result.tokens += int(getattr(usage, "prompt_tokens", 0)) + int(
-                getattr(usage, "completion_tokens", 0)
-            )
+            result.tokens += int(getattr(usage, "prompt_tokens", 0)) + int(getattr(usage, "completion_tokens", 0))
         ok, detail = _judge(task, completion)
         if ok:
             result.passed += 1

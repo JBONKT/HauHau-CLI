@@ -11,26 +11,26 @@ allowed-tools: ["shell", "read_file", "write_file", "edit_file", "grep", "find",
 
 Johan's HauHau repo:
 
-`/Users/johan/HauHau-CLI`
+`/Users/johan/Documents/hauhau-cli`
 
 Workspace may be `$HOME`; **that does not mean project files are in `$HOME`**.
 
 ## Rules
 
-1. `pyproject.toml`, `config.toml`, `hauhau/`, `tests/` → under `/Users/johan/HauHau-CLI/…`
+1. `pyproject.toml`, `config.toml`, `hauhau/`, `tests/` → under `/Users/johan/Documents/hauhau-cli/…`
 2. `read_file` / `grep` / `find` must include that prefix (or `cd` there in shell).
 3. Never start an unscoped `grep`/`find` from `/Users/johan` — it walks the whole home and times out.
-4. If `read_file` says `not a file: /Users/johan/foo`, retry with `/Users/johan/HauHau-CLI/foo`.
-5. Shell one-liners: `grep -R pattern /Users/johan/HauHau-CLI` or `ls /Users/johan/HauHau-CLI`.
+4. If `read_file` says `not a file: /Users/johan/foo`, retry with `/Users/johan/Documents/hauhau-cli/foo`.
+5. Shell one-liners: `grep -R pattern /Users/johan/Documents/hauhau-cli` or `ls /Users/johan/Documents/hauhau-cli`.
 
 ## Quick map
 
 | Name | Absolute path |
 |---|---|
-| Project | `/Users/johan/HauHau-CLI` |
-| Package | `/Users/johan/HauHau-CLI/hauhau` |
-| Config | `/Users/johan/HauHau-CLI/config.toml` |
-| Pyproject | `/Users/johan/HauHau-CLI/pyproject.toml` |
+| Project | `/Users/johan/Documents/hauhau-cli` |
+| Package | `/Users/johan/Documents/hauhau-cli/hauhau` |
+| Config | `/Users/johan/Documents/hauhau-cli/config.toml` |
+| Pyproject | `/Users/johan/Documents/hauhau-cli/pyproject.toml` |
 | Brain/data | `/Users/johan/.hauhau` |
 | Skills | `/Users/johan/.hauhau/skills` |
 | GGUF dir | `/Users/johan/modeller/gguf` |

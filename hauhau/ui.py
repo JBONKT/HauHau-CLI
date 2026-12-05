@@ -45,6 +45,9 @@ ACCENT = "#7aa2f7"
 OK = "green"
 WARN = "yellow"
 ERR = "red"
+# Inline code and fences sit one step warmer than the accent, so a snippet is
+# never mistaken for a link or a header in the transcript.
+CODE_HEX = "#e0af68"
 # Rich accepts named colours; prompt_toolkit needs hex, so keep both.
 MUTED = "grey58"
 MUTED_HEX = "#565f89"
@@ -86,14 +89,17 @@ COMMAND_GROUPS: list[tuple[str, list[tuple[str, str]]]] = [
             ("/prune", "forget stale memories that were never reused"),
             ("/remember", "store a fact yourself"),
             ("/forget", "delete a memory by id"),
-            ("/learn", "distil this session into long-term memory"),
+            ("/learn", "distil this session, or pause / resume / reset learning"),
+            ("/promote", "move one memory to long-term: /promote 12"),
+            ("/sleep", "fold repeated episodes into one lasting note"),
+            ("/review", "the last Ralph review of a failed step"),
+            ("/policy", "what this session decided to try next"),
         ],
     ),
     (
         "model",
         [
             ("/model", "list local .gguf files, or switch: /model 2"),
-
             ("/perf", "measure real tokens/second"),
         ],
     ),
@@ -124,8 +130,7 @@ COMMANDS: list[tuple[str, str]] = [
 COMMAND_USAGE: dict[str, str] = {
     "/help": "/help            list everything\n/help tune       detail for one command",
     "/show": (
-        "/show            the most recent tool output, unabridged\n"
-        "/show 2          the one before it (up to 5 back)"
+        "/show            the most recent tool output, unabridged\n/show 2          the one before it (up to 5 back)"
     ),
     "/mem": "/mem             totals, kinds, database size\n/mem postgres    search memories",
     "/compact": "/compact         merge near-duplicate memories",
@@ -135,7 +140,16 @@ COMMAND_USAGE: dict[str, str] = {
     ),
     "/remember": "/remember <text> store a fact by hand, deduplicated like any other",
     "/forget": "/forget <id>     delete one memory by id (see /mem for ids)",
-    "/learn": "/learn           distil this session into memory now (also runs on exit)",
+    "/promote": "/promote 12     move memory 12 to mind/long. /prune will not delete it",
+    "/sleep": "/sleep           merge 3+ similar episodes into one long-term note",
+    "/learn": (
+        "/learn           distil this session into memory now (also runs on exit)\n"
+        "/learn pause     stop session learning\n"
+        "/learn resume    turn it back on\n"
+        "/learn reset     clear this session's policy and typing patterns"
+    ),
+    "/review": "/review          the last Ralph review line from a failed step",
+    "/policy": "/policy          recent policy changes in this session",
     "/eval": "/eval            run the behavioural suite; about a second per task",
     "/tune": (
         "/tune            try a few values, keep only a faster one\n"
@@ -143,8 +157,7 @@ COMMAND_USAGE: dict[str, str] = {
     ),
     "/evolve": "/evolve          ask the model for a better prompt, keep it only if /eval improves",
     "/prompt": (
-        "/prompt          list versions with their scores\n"
-        "/prompt v2       activate a version (that is the rollback)"
+        "/prompt          list versions with their scores\n/prompt v2       activate a version (that is the rollback)"
     ),
     "/sync": (
         "/sync            pull every source into the journal\n"
@@ -172,10 +185,10 @@ def make_console() -> Console:
 # ("\x1b[31mred" rendered as "[31mred"), and an OSC 8 link came out as
 # "]8;;https://evilclick]8;;" - harmless to the terminal, but junk in the answer.
 _ANSI = re.compile(
-    r"\x1b\[[0-9;?]*[ -/]*[@-~]"      # CSI: colours, cursor moves
+    r"\x1b\[[0-9;?]*[ -/]*[@-~]"  # CSI: colours, cursor moves
     r"|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)?"  # OSC: links, titles, clipboard
-    r"|\x1b[()#][0-9A-Za-z]"           # charset designation
-    r"|\x1b[@-_]"                     # any other two-byte escape
+    r"|\x1b[()#][0-9A-Za-z]"  # charset designation
+    r"|\x1b[@-_]"  # any other two-byte escape
 )
 # C0 minus \n and \t, DEL, and the C1 block (\x80-\x9f), which some terminals
 # read as control characters even without an ESC in front.
@@ -217,11 +230,7 @@ def summarize_args(name: str, args: str) -> str:
         value = parsed.get(key)
         if isinstance(value, str) and value.strip():
             main = " ".join(value.split())[:90]
-            rest = {
-                k: v
-                for k, v in parsed.items()
-                if k != key and v not in (None, "", [], {}, False)
-            }
+            rest = {k: v for k, v in parsed.items() if k != key and v not in (None, "", [], {}, False)}
             tail = "".join(f" {k}={_scalar(v)}" for k, v in rest.items())
             return (main + tail)[:140]
     return (" ".join(json.dumps(parsed, ensure_ascii=False).split()))[:100]
@@ -244,9 +253,7 @@ def result_preview(result: ToolResult) -> tuple[str, int]:
     lines = [ln.strip() for ln in (result.content or "").strip().splitlines() if ln.strip()]
     # Drop noise the tools add in front of the useful output: the shell tool's
     # "exit=N" and the block-total line "ls -l" prints first.
-    informative = [
-        ln for ln in lines if not ln.startswith("exit=") and not _LS_TOTAL.match(ln)
-    ]
+    informative = [ln for ln in lines if not ln.startswith("exit=") and not _LS_TOTAL.match(ln)]
     lines = informative or lines
     if not lines:
         return "(no output)", 0
@@ -463,8 +470,7 @@ class RichUI(UI):
             line.append(" · /show", style=MUTED)
         # A failure is the one line the user must not lose to an ellipsis, so it
         # wraps instead of being cut off.
-        self.console.print(line, overflow="fold" if not result.ok else "ellipsis",
-                           no_wrap=result.ok)
+        self.console.print(line, overflow="fold" if not result.ok else "ellipsis", no_wrap=result.ok)
         self._needs_gap = True
 
     def recent_results(self) -> list[tuple[str, ToolResult]]:
@@ -489,10 +495,7 @@ def banner(
     prompt: str = "",
 ) -> None:
     title = Text(name, style=f"bold {ACCENT}")
-    facts = (
-        f"{ctx} ctx · {threads} threads · {ram:g} GB RAM · "
-        f"{memories} {'memory' if memories == 1 else 'memories'}"
-    )
+    facts = f"{ctx} ctx · {threads} threads · {ram:g} GB RAM · {memories} {'memory' if memories == 1 else 'memories'}"
     if prompt:
         facts += f" · prompt {prompt}"
     lines = [Text(short_name(model) if model else "no model", style="bold"), Text(facts, style=MUTED)]
@@ -500,9 +503,7 @@ def banner(
         lines.append(Text(workspace, style=MUTED))
     lines.append(Text(f"{url} · /help for commands", style=MUTED))
     body = Group(*lines)
-    console.print(
-        Panel(body, title=title, title_align="left", border_style=ACCENT, box=ROUNDED, expand=False)
-    )
+    console.print(Panel(body, title=title, title_align="left", border_style=ACCENT, box=ROUNDED, expand=False))
 
 
 def kv_table(console: Console, title: str, rows: list[tuple[str, str]]) -> None:
@@ -525,9 +526,7 @@ def kv_table(console: Console, title: str, rows: list[tuple[str, str]]) -> None:
     console.print(table)
 
 
-def data_table(
-    console: Console, title: str, columns: list[str], rows: list[list[str]], no_wrap: int = 1
-) -> None:
+def data_table(console: Console, title: str, columns: list[str], rows: list[list[str]], no_wrap: int = 1) -> None:
     table = Table(
         box=ROUNDED,
         border_style=MUTED,
@@ -639,9 +638,7 @@ class SlashCompleter(Completer):
         if " " not in text:
             for command, description in COMMANDS:
                 if command.startswith(text):
-                    yield Completion(
-                        command, start_position=-len(text), display=command, display_meta=description
-                    )
+                    yield Completion(command, start_position=-len(text), display=command, display_meta=description)
             return
         if self.extra is None:
             return

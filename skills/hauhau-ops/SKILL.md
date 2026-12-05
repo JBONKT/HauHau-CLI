@@ -7,7 +7,7 @@ allowed-tools: ["shell", "read_file", "write_file", "grep"]
 
 # hauhau-ops
 
-Project root: `/Users/johan/HauHau-CLI` · config: `config.toml` there · data: `~/.hauhau`.
+Project root: `/Users/johan/Documents/hauhau-cli` · config: `config.toml` there · data: `~/.hauhau`.
 
 ## Starting it
 
@@ -20,21 +20,21 @@ hauhau --confirm           # ask before every shell command
 hauhau --resume            # continue the last session
 ```
 
-The shim is `exec "/Users/johan/HauHau-CLI/.venv/bin/python" -m hauhau --config
-"/Users/johan/HauHau-CLI/config.toml" "$@"` - after moving the repo, re-run
+The shim is `exec "/Users/johan/Documents/hauhau-cli/.venv/bin/python" -m hauhau --config
+"/Users/johan/Documents/hauhau-cli/config.toml" "$@"` - after moving the repo, re-run
 `scripts/setup.sh` to rewrite it.
 
 ## Where things are
 
 | Thing | Path |
 |---|---|
-| Config | `/Users/johan/HauHau-CLI/config.toml` |
+| Config | `/Users/johan/Documents/hauhau-cli/config.toml` |
 | Brain (memories) | `~/.hauhau/brain/brain.db` |
 | Audit log (every tool, shell, config change) | `~/.hauhau/logs/audit.jsonl` |
 | llama-server output | `~/.hauhau/logs/server.log` |
 | Sessions | `~/.hauhau/sessions/` |
 | Journal (mail, calendar, reminders, messages) | `~/.hauhau/journal/` |
-| Skills | `~/.hauhau/skills/<name>/SKILL.md` (built-ins ship in `hauhau/builtin_skills`) |
+| Skills | `/Users/johan/Documents/hauhau-cli/skills/<name>/SKILL.md` (built-ins ship in `hauhau/builtin_skills`) |
 | Prompt evolution | `~/.hauhau/evolve/` |
 | Snapshots before file writes | `<data_dir>/snapshots/` |
 

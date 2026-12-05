@@ -110,12 +110,18 @@ class ServerManager:
         host, port = self._host_port()
         args = [
             m.llama_server,
-            "-m", os.path.expanduser(m.gguf),
-            "-c", str(m.n_ctx),
-            "-ngl", str(m.n_gpu_layers),
-            "-t", str(m.n_threads),
-            "--host", host,
-            "--port", str(port),
+            "-m",
+            os.path.expanduser(m.gguf),
+            "-c",
+            str(m.n_ctx),
+            "-ngl",
+            str(m.n_gpu_layers),
+            "-t",
+            str(m.n_threads),
+            "--host",
+            host,
+            "--port",
+            str(port),
         ]
         if m.cache_type_k and m.cache_type_k != "f16":
             args += ["-ctk", m.cache_type_k]

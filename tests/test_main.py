@@ -113,13 +113,15 @@ class MainTestCase(unittest.TestCase):
             return scripted.pop(0)
 
         session = type("Session", (), {"prompt": staticmethod(fake_prompt)})()
+        # Force the stream UI: agent shells are often TTYs, so without --plain
+        # main() picks ScreenUI and captured make_console output stays empty.
+        argv = ["--plain", *argv] if "--plain" not in argv else list(argv)
         with (
             mock.patch.object(cli, "ServerManager", FakeBackend),
-            mock.patch.object(
-                cli, "make_console", lambda: Console(file=self.out, width=100, force_terminal=False)
-            ),
+            mock.patch.object(cli, "make_console", lambda: Console(file=self.out, width=100, force_terminal=False)),
             mock.patch.object(cli, "make_prompt_session", lambda *a, **k: session),
             mock.patch.object(cli, "probe", lambda **_kwargs: PROFILE),
+            mock.patch.object(cli, "_wants_full_screen", lambda: False),
         ):
             code = cli.main(["--data-dir", str(self.root / data_dir), *argv])
         return code, self.out.getvalue()

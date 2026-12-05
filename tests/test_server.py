@@ -89,8 +89,7 @@ class TestEnsure(ServerTestCase):
     def test_existing_server_is_reused(self) -> None:
         manager = ServerManager(self.cfg)
         client = FakeClient(healthy=True)
-        with mock.patch.object(manager, "client", return_value=client), \
-                mock.patch.object(manager, "_popen") as popen:
+        with mock.patch.object(manager, "client", return_value=client), mock.patch.object(manager, "_popen") as popen:
             self.assertIs(manager.ensure(), client)
         popen.assert_not_called()
 
@@ -130,8 +129,11 @@ class TestEnsure(ServerTestCase):
         dead = mock.Mock()
         dead.poll.return_value = 3
         dead.returncode = 3
-        with mock.patch.object(manager, "client", return_value=FakeClient(healthy=False)), \
-                mock.patch.object(manager, "_popen", return_value=dead), self.assertRaises(LLMError) as ctx:
+        with (
+            mock.patch.object(manager, "client", return_value=FakeClient(healthy=False)),
+            mock.patch.object(manager, "_popen", return_value=dead),
+            self.assertRaises(LLMError) as ctx,
+        ):
             manager.ensure()
         self.assertIn("exited with code 3", str(ctx.exception))
         self.assertIn("server.log", str(ctx.exception))
@@ -153,8 +155,10 @@ class TestFailedStartupLeavesNothingBehind(ServerTestCase):
         self.cfg.model.llama_server = str(script)
         self.cfg.model.startup_timeout = 1.0
         manager = ServerManager(self.cfg)
-        with mock.patch.object(manager, "client", return_value=FakeClient(healthy=False)), \
-                self.assertRaises(LLMError) as ctx:
+        with (
+            mock.patch.object(manager, "client", return_value=FakeClient(healthy=False)),
+            self.assertRaises(LLMError) as ctx,
+        ):
             manager.ensure()
         self.assertIn("did not become healthy", str(ctx.exception))
         pid = int(pidfile.read_text().strip())
@@ -207,13 +211,16 @@ class TestStop(ServerTestCase):
         self.assertFalse(status["running"])
         self.assertEqual(status["url"], self.cfg.model.server_url)
 
+
 class TestRestart(ServerTestCase):
     """A backend Hauhau did not start cannot be restarted - say so."""
 
     def test_a_foreign_healthy_backend_makes_restart_fail_loudly(self) -> None:
         manager = ServerManager(self.cfg)
-        with mock.patch.object(manager, "client", return_value=FakeClient(healthy=True)), \
-                self.assertRaises(LLMError) as caught:
+        with (
+            mock.patch.object(manager, "client", return_value=FakeClient(healthy=True)),
+            self.assertRaises(LLMError) as caught,
+        ):
             manager.restart()
         self.assertIn("did not start", str(caught.exception))
         self.assertIn(self.cfg.model.server_url, str(caught.exception))
@@ -221,8 +228,10 @@ class TestRestart(ServerTestCase):
     def test_nothing_running_still_starts_a_server(self) -> None:
         manager = ServerManager(self.cfg)
         started = FakeClient(healthy=True)
-        with mock.patch.object(manager, "client", return_value=FakeClient(healthy=False)), \
-                mock.patch.object(manager, "ensure", return_value=started) as ensure:
+        with (
+            mock.patch.object(manager, "client", return_value=FakeClient(healthy=False)),
+            mock.patch.object(manager, "ensure", return_value=started) as ensure,
+        ):
             self.assertIs(manager.restart(), started)
         ensure.assert_called_once_with()
 
@@ -232,12 +241,13 @@ class TestRestart(ServerTestCase):
         child.poll.return_value = None
         manager._proc = child
         started = FakeClient(healthy=True)
-        with mock.patch.object(manager, "client", return_value=started), \
-                mock.patch.object(manager, "ensure", return_value=started) as ensure:
+        with (
+            mock.patch.object(manager, "client", return_value=started),
+            mock.patch.object(manager, "ensure", return_value=started) as ensure,
+        ):
             self.assertIs(manager.restart(), started)
         child.terminate.assert_called_once()
         ensure.assert_called_once_with()
-
 
 
 class TestSlotCache(unittest.TestCase):
@@ -275,8 +285,10 @@ class TestSlotCache(unittest.TestCase):
         self.cfg.model.slot_keep = 3
         _slot_path(self.cfg)
         self.assertTrue(victim.exists())
-        self.assertEqual(sorted(i.name for i in path.iterdir() if i.name.startswith("slot-")),
-                         ["slot-3.bin", "slot-4.bin", "slot-5.bin"])
+        self.assertEqual(
+            sorted(i.name for i in path.iterdir() if i.name.startswith("slot-")),
+            ["slot-3.bin", "slot-4.bin", "slot-5.bin"],
+        )
 
     def test_a_symlinked_folder_is_refused(self) -> None:
         """The component check used to run after resolve(), where it was dead.
@@ -391,4 +403,3 @@ class TestSignalHandlers(unittest.TestCase):
         ):
             self.manager._signal_stop(signal.SIGTERM, None)
         self.assertEqual(stopped, [True])
-
