@@ -5,6 +5,9 @@ manage_server = true
 llama_server = "llama-server"
 # hauhau --profile (M1 Air 8 GB): 8k ctx / 4 threads / full Metal / -np 1 -fa on.
 # budget + PROMPT_OVERHEAD (~2800) + max_tokens (3000) must stay under n_ctx.
+# Do not raise n_ctx toward 16k+ or ~48k on this box: 3.2 GB weights + large KV
+# thrash unified memory. 2026-12-05: local drift to 48192 was reverted; see
+# docs/verification/verification-2026-12-05-config-restore.md.
 n_ctx = 8192
 n_threads = 4
 n_gpu_layers = 99
