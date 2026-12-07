@@ -153,11 +153,35 @@ class ServerManager:
             return self._observed_n_ctx
         return self._observed_n_ctx
 
+    def _ready_client(self, client: LlamaClient, deadline: float) -> LlamaClient | None:
+        """Reuse ``client`` when something is already on the port.
+
+        Returns None when the port is free and the caller should spawn. A poll
+        that uses up its own short timeout (``_health_timed_out``) is not a free
+        port: keep polling until ``deadline`` and do not start a second server.
+        """
+        while True:
+            if client.health():
+                # /props is best-effort inside observe(); it must not fail startup.
+                self.observe()
+                return client
+            # health() sets this to True only after its own socket budget runs out.
+            # Any other value means the port did not accept.
+            if getattr(client, "_health_timed_out", False) is not True:
+                return None
+            if time.monotonic() >= deadline:
+                raise LLMError(
+                    f"llama-server did not become healthy in {self.cfg.model.startup_timeout}s; "
+                    f"see {self._log_path}"
+                )
+            time.sleep(0.5)
+
     def ensure(self) -> LlamaClient:
         client = self.client()
-        if client.health():
-            self.observe()
-            return client
+        deadline = time.monotonic() + self.cfg.model.startup_timeout
+        ready = self._ready_client(client, deadline)
+        if ready is not None:
+            return ready
         if not self.cfg.model.manage_server:
             raise LLMError(
                 f"no llama-server at {self.cfg.model.server_url} and manage_server is off. "
@@ -172,6 +196,11 @@ class ServerManager:
         # orphaned: stop() terminates it and closes its log handle first.
         if self._proc is not None:
             self.stop()
+        # The port may have come up while the checks above ran. Spawning then
+        # would bind a second llama-server to it.
+        ready = self._ready_client(client, deadline)
+        if ready is not None:
+            return ready
         self._log_path.parent.mkdir(parents=True, exist_ok=True)
         args = self._spawn_args()
         if self.audit:
@@ -192,7 +221,6 @@ class ServerManager:
                 f"[model] llama_server to an absolute path."
             ) from exc
 
-        deadline = time.monotonic() + self.cfg.model.startup_timeout
         while time.monotonic() < deadline:
             if self._proc.poll() is not None:
                 # A half-started server must not survive the error path: the CLI
@@ -201,7 +229,10 @@ class ServerManager:
                 self.stop()
                 raise LLMError(f"llama-server exited with code {code}; see {self._log_path}")
             if client.health():
+                self.observe()
                 return client
+            # A poll that times out is "not yet", same as connection refused
+            # while the child is still binding. Keep the one process we started.
             time.sleep(0.5)
         self.stop()
         raise LLMError(
@@ -234,7 +265,7 @@ class ServerManager:
         """
         owned = self._proc is not None and self._proc.poll() is None
         self.stop()
-        if not owned and self.client().health():
+        if not owned and self._port_is_taken():
             raise LLMError(
                 f"a llama-server Hauhau did not start is answering at "
                 f"{self.cfg.model.server_url}, so it cannot be restarted from here. "
@@ -242,6 +273,17 @@ class ServerManager:
                 "by stopping it and running with --manage-server."
             )
         return self.ensure()
+
+    def _port_is_taken(self) -> bool:
+        """True when /health is ok, or the poll timed out after the port accepted.
+
+        A timeout is not "nothing is listening": spawning would put a second
+        llama-server on the same port.
+        """
+        client = self.client()
+        if client.health():
+            return True
+        return getattr(client, "_health_timed_out", False) is True
 
     def _signal_stop(self, signum, _frame) -> None:
         self.stop()

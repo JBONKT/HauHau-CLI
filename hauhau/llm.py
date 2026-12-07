@@ -85,6 +85,8 @@ class LlamaClient:
         self.base_url = base_url.rstrip("/")
         self.model_name = model_name
         self.timeout = timeout
+        # Set by health() when the poll's own budget ran out. Chat does not use it.
+        self._health_timed_out = False
 
     # --- plumbing ------------------------------------------------------
     def _request(self, path: str, payload: dict | None = None) -> urllib.request.Request:
@@ -104,9 +106,12 @@ class LlamaClient:
     # would receive the whole conversation.
     _OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
-    def _open(self, req: urllib.request.Request):
+    def _open(self, req: urllib.request.Request, timeout: float | None = None):
+        # None keeps the chat/completion budget. health() passes a short one so a
+        # stuck /health cannot sit on self.timeout (300s) inside the startup loop.
+        limit = self.timeout if timeout is None else timeout
         try:
-            return self._OPENER.open(req, timeout=self.timeout)
+            return self._OPENER.open(req, timeout=limit)
         except urllib.error.HTTPError as exc:
             try:
                 body = exc.read().decode("utf-8", "replace")[:600]
@@ -123,7 +128,7 @@ class LlamaClient:
                 "Start it with `llama-server -m <model.gguf>` or run with --manage-server."
             ) from exc
         except TimeoutError as exc:
-            raise LLMError(f"llama-server timed out after {self.timeout:.0f}s") from exc
+            raise LLMError(f"llama-server timed out after {limit:.0f}s") from exc
         except (http.client.HTTPException, ValueError) as exc:
             # A malformed server_url ("http://127.0.0.1:notaport") raises
             # InvalidURL, which used to escape as a traceback out of main().
@@ -132,12 +137,28 @@ class LlamaClient:
                 "Check server_url in config.toml."
             ) from exc
 
-    def health(self) -> bool:
+    def health(self, timeout: float = 5.0) -> bool:
+        """True when ``/health`` reports ``status=ok``.
+
+        ``timeout`` is the poll budget (default 5s), not ``self.timeout``.
+        Chat and completions still use the long client timeout. A socket that
+        accepts and then stays silent sets ``_health_timed_out`` and returns
+        False, so startup can tell "slow" from "nothing is listening".
+        """
+        self._health_timed_out = False
         try:
-            with self._open(self._request("/health")) as resp:
+            with self._open(self._request("/health"), timeout=timeout) as resp:
                 body = json.loads(resp.read().decode("utf-8") or "{}")
             return body.get("status") == "ok"
-        except (LLMError, json.JSONDecodeError, OSError):
+        except LLMError as exc:
+            cause = exc.__cause__
+            self._health_timed_out = isinstance(cause, TimeoutError) or isinstance(
+                getattr(cause, "reason", None), TimeoutError
+            )
+            return False
+        except (json.JSONDecodeError, OSError) as exc:
+            # A body that never arrives times out here, after _open has returned.
+            self._health_timed_out = isinstance(exc, TimeoutError)
             return False
 
     def props(self) -> dict:

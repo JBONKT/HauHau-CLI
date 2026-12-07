@@ -2,12 +2,9 @@ name: CI Test
 
 on:
   push:
-    # Feature-branch pushes are covered by pull_request. Listing this head
-    # under push as well started a second matrix; both macos-15 jobs then
-    # sat unassigned ("not acquired by Runner of type hosted").
     branches: [ main ]
+  # No branch filter: a stacked pull request whose base is not main still runs.
   pull_request:
-    branches: [ main, cursor/p0-platform-ci-5c8e ]
 
 # Job id `test` is the original ubuntu check. A matrix would rename it to
 # `test (ubuntu-latest)`, which no longer matches a branch-protection rule
