@@ -283,6 +283,11 @@ class TestSlotCache(unittest.TestCase):
         self.assertEqual(sorted(i.name for i in path.iterdir() if i.name.startswith("slot-")),
                          ["slot-3.bin", "slot-4.bin", "slot-5.bin"])
 
+    def test_parent_traversal_outside_the_data_dir_is_refused(self) -> None:
+        self.cfg.model.slot_save_path = str(self.root / "data" / ".." / "elsewhere")
+        self.assertIsNone(_slot_path(self.cfg))
+        self.assertFalse((self.root / "elsewhere").exists())
+
     def test_a_symlinked_folder_is_refused(self) -> None:
         """The component check used to run after resolve(), where it was dead.
 

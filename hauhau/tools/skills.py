@@ -7,6 +7,9 @@ hands the model the body of one skill, plus any support file bundled with it
 
 from __future__ import annotations
 
+from pathlib import Path
+
+from ..platform.fs import is_absolute_path, is_inside, is_link_like
 from ..skills import discover, index, nearest, skill_dirs
 from ..util import clip_text
 from .args import text
@@ -16,6 +19,20 @@ from .base import Tool, ToolResult, fail, ok
 # context loses the middle of long instructions first.
 _MAX_BODY_CHARS = 12000
 _LIST_LIMIT = 40
+
+
+def _skill_file_escapes(root: Path, rel: str) -> bool:
+    """True when ``rel`` is absolute, climbs out, or follows a link that does."""
+    if is_absolute_path(rel):
+        return True
+    probe = root
+    for part in Path(rel).parts:
+        if part in ("", "."):
+            continue
+        probe = probe / part
+        if is_link_like(probe) and not is_inside(probe, root):
+            return True
+    return not is_inside(root / rel, root)
 
 
 def build(cfg, audit, skills) -> list[Tool]:
@@ -43,15 +60,18 @@ def build(cfg, audit, skills) -> list[Tool]:
     def _read(skill, rel: str) -> str:
         """One support file inside the skill folder, or an error that says so.
 
-        ``..`` and absolute paths are refused: a skill folder is data, not a
-        window onto the whole disk.
+        ``..``, absolute paths and a symlink or junction that leaves the skill
+        folder are refused: a skill folder is data, not a window onto the disk.
         """
-        target = (skill.folder / rel).resolve()
-        root = skill.folder.resolve()
-        if not target.is_relative_to(root) or target == root:
+        root = skill.folder
+        if _skill_file_escapes(root, rel):
+            raise ValueError(f"'file' must be a path inside the skill folder, not {rel!r}")
+        target = (root / rel).resolve()
+        resolved_root = root.resolve()
+        if target == resolved_root or not target.is_relative_to(resolved_root):
             raise ValueError(f"'file' must be a path inside the skill folder, not {rel!r}")
         if target.is_dir():
-            listing = sorted(p.relative_to(root).as_posix() for p in target.rglob("*") if p.is_file())
+            listing = sorted(p.relative_to(resolved_root).as_posix() for p in target.rglob("*") if p.is_file())
             if not listing:
                 raise ValueError(f"{rel!r} is an empty folder in skill {skill.name}")
             shown = "\n".join(f"- {name}" for name in listing[:_LIST_LIMIT])
