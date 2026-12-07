@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ctypes
 import os
 import signal
 import tempfile
@@ -12,11 +13,14 @@ from unittest import mock
 
 from hauhau.platform import (
     Capability,
+    Platform,
     current,
     exit_signals,
     install_exit_handlers,
     secure_create,
 )
+from hauhau.platform.fs import normalize_file_url
+from hauhau.platform.memory import MEMORYSTATUSEX, total_physical_bytes
 from hauhau.term import supported
 
 
@@ -122,3 +126,29 @@ class ExitSignalTests(unittest.TestCase):
         with mock.patch("hauhau.platform.proc.signal", fake):
             install_exit_handlers(handler)
         self.assertEqual(installed, {15: handler, 21: handler})
+
+
+class FileUrlTests(unittest.TestCase):
+    def test_posix_file_url_is_unchanged(self) -> None:
+        self.assertEqual(normalize_file_url("file:///tmp/notes.txt"), "/tmp/notes.txt")
+        self.assertEqual(normalize_file_url("file://C:/Users/x"), "/C:/Users/x")
+
+    def test_windows_file_url_drops_the_slash_in_front_of_the_drive(self) -> None:
+        host = Platform(system="Windows", machine="AMD64", capabilities=frozenset({Capability.WINDOWS}))
+        with mock.patch("hauhau.platform.fs.current", return_value=host):
+            self.assertEqual(normalize_file_url("file:///C:/Users/x"), "C:/Users/x")
+            self.assertEqual(normalize_file_url("file://C:\\Users\\x"), "C:/Users/x")
+
+
+class WindowsMemoryTests(unittest.TestCase):
+    def test_global_memory_status_reads_total_phys(self) -> None:
+        def fill(buf: object) -> int:
+            buf._obj.ullTotalPhys = 8 * 1024**3  # type: ignore[attr-defined]
+            return 1
+
+        kernel = mock.Mock()
+        kernel.GlobalMemoryStatusEx.side_effect = fill
+        self.assertEqual(total_physical_bytes(kernel), 8 * 1024**3)
+        status = kernel.GlobalMemoryStatusEx.call_args.args[0]._obj
+        self.assertIsInstance(status, MEMORYSTATUSEX)
+        self.assertEqual(status.dwLength, ctypes.sizeof(MEMORYSTATUSEX))

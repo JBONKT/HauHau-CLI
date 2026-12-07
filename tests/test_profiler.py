@@ -1,13 +1,16 @@
 from __future__ import annotations
 
 import unittest
+from unittest import mock
 
 from hauhau.config import Config
+from hauhau.platform import Capability, Platform
 from hauhau.profiler import (
     HardwareProfile,
     apply_recommendations,
     default_tune_trials,
     merge_extra_args,
+    probe,
     recommend,
 )
 
@@ -105,5 +108,19 @@ class TestApply(unittest.TestCase):
         self.assertEqual(default_tune_trials(profile(ram_gb=32.0)), 6)
 
 
-if __name__ == "__main__":
-    unittest.main()
+class WindowsProbeTests(unittest.TestCase):
+    def test_windows_probe_uses_global_memory_status(self) -> None:
+        host = Platform(
+            system="Windows",
+            machine="AMD64",
+            capabilities=frozenset({Capability.WINDOWS}),
+        )
+        with (
+            mock.patch("hauhau.profiler.current", return_value=host),
+            mock.patch("hauhau.profiler.windows_ram_gb", return_value=16.0),
+            mock.patch("hauhau.profiler._run", return_value=""),
+        ):
+            found = probe()
+        self.assertEqual(found.os_name, "Windows")
+        self.assertEqual(found.ram_gb, 16.0)
+        self.assertFalse(found.metal)

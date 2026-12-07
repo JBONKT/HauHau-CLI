@@ -14,7 +14,7 @@ from hauhau.brain import Brain
 from hauhau.config import Config
 from hauhau.tools import build_registry
 from hauhau.tools.base import Registry, Tool, ok
-from tests.markers import requires_posix
+from tests.markers import requires_file_modes, requires_posix
 
 
 class ToolTestCase(unittest.TestCase):
@@ -310,6 +310,10 @@ class TestShell(ToolTestCase):
         # This interpreter, not `python` on PATH. A login shell on a box that
         # only has python3 otherwise exits 127. shlex.quote keeps a path that
         # contains spaces as one argument.
+        # bash -lc does not search for a bare `python`. Skip when this
+        # interpreter is not a file the shell can exec (a deleted venv).
+        if not Path(sys.executable).is_file():
+            self.skipTest(f"{sys.executable} is not a file the shell can run")
         mention = f"{shlex.quote(sys.executable)} -c 'print(1)'"
         for cmd in ("echo hauhau", "printf 'hauhau\\n' | wc -l", mention):
             result = self.run_tool("shell", cmd=cmd)
@@ -588,6 +592,7 @@ class TestToolHardening(ToolTestCase):
         self.assertFalse(result.ok)
         self.assertIn("limit", result.content)
 
+    @requires_file_modes
     @unittest.skipIf(hasattr(os, "geteuid") and os.geteuid() == 0, "root ignores directory modes")
     def test_unreadable_directory_is_a_clean_failure(self) -> None:
         locked = self.root / "locked"

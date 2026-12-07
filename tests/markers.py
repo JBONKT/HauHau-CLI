@@ -21,3 +21,7 @@ _host = current()
 requires_posix = unittest.skipUnless(_host.has(Capability.POSIX), "requires POSIX")
 requires_pty = unittest.skipUnless(_host.has(Capability.PTY), "requires a POSIX pty")
 requires_macos = unittest.skipUnless(_host.has(Capability.MACOS), "requires macOS")
+requires_file_modes = unittest.skipUnless(
+    _host.has(Capability.POSIX),
+    "POSIX file mode bits; Windows chmod is a no-op and the directory ACL is the privacy boundary",
+)

@@ -29,7 +29,7 @@ Hardware-specific runtime work for this machine is **done and on `main`**
 
 | Gate | Result |
 |---|---|
-| Unit suite | 1054 tests, 9 skipped, 1 expected failure (suite today; the 2026-11-27 run was 810) |
+| Unit suite | 1058 tests, 9 skipped, 1 expected failure (suite today; the 2026-11-27 run was 810) |
 | Live load integration | 16/16 checks (multi-turn tools, long context, clean shutdown) |
 | Final perf benchmark | ~26 tok/s warm gen, burst σ ≈ 0.2, `/eval` ≥ 92%, `n_slots=1` |
 | Shipped config | 8k ctx · 4 threads · full Metal · `-lm none -fa on -np 1` |
@@ -661,7 +661,7 @@ and all.
 
 ```bash
 .venv/bin/ruff check hauhau tests scripts              # clean
-.venv/bin/python -m unittest discover -s tests -t .    # 1054 tests, 9 skipped, 1 expected failure
+.venv/bin/python -m unittest discover -s tests -t .    # 1058 tests, 9 skipped, 1 expected failure
 .venv/bin/python scripts/screen_ui_check.py            # 10 layout checks, real pty
 .venv/bin/python scripts/tui_check.py                  # 18 dashboard checks, real pty
 ```

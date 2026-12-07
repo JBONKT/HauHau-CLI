@@ -341,11 +341,18 @@ def _binary_problems(cfg: Config) -> list[str]:
         cfg.model.llama_server = "llama-server"
         return warnings
     candidate = Path(binary).expanduser()
-    resolved = (
-        candidate.resolve() if candidate.is_absolute() else Path(shutil.which(binary) or "").resolve()
-    )
-    inside = resolved and data_root in resolved.parents
-    missing = candidate.is_absolute() and not (resolved.is_file() and os.access(resolved, os.X_OK))
+    # A slash path is a file even when this OS does not call it absolute.
+    # ``/tmp/missing`` is absolute on POSIX and a relative-looking string on
+    # Windows; both mean "this binary", not a command on PATH.
+    names_a_file = candidate.is_absolute() or "/" in binary or "\\" in binary
+    if names_a_file:
+        resolved = candidate.resolve()
+        missing = not (resolved.is_file() and os.access(resolved, os.X_OK))
+    else:
+        found = shutil.which(binary) or ""
+        resolved = Path(found).resolve() if found else Path()
+        missing = False
+    inside = bool(resolved.parts) and resolved != Path() and data_root in resolved.parents
     if inside or missing:
         why = (
             f"points inside the agent's own data dir ({data_root})"
@@ -356,11 +363,12 @@ def _binary_problems(cfg: Config) -> list[str]:
         cfg.model.llama_server = "llama-server"
     kept: list[str] = []
     for arg in cfg.model.extra_args:
+        path = Path(arg).expanduser() if isinstance(arg, str) else None
         if (
-            isinstance(arg, str)
-            and arg.startswith("/")
+            path is not None
+            and path.is_absolute()
             and not arg.startswith("/dev/")
-            and data_root in Path(arg).expanduser().resolve().parents
+            and data_root in path.resolve().parents
         ):
             warnings.append(f"model.extra_args entry {arg!r} is inside the agent's data dir; dropped")
             continue

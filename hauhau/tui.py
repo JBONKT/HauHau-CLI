@@ -46,7 +46,7 @@ from rich.console import Console as RichConsole
 
 from .agent import Usage
 from .tools import ToolResult
-from .ui import ACCENT, MUTED_HEX, TOOLBAR_BG, result_preview, summarize_args
+from .ui import ACCENT, MUTED_HEX, TOOLBAR_BG, prompt_streams, result_preview, summarize_args
 
 # prompt_toolkit parses its own inline styles: hex colours and "ansi..." names.
 # Rich's names ("green", "grey58") are rejected here - they became, of all
@@ -569,11 +569,14 @@ class ScreenApp:
             [header_window, self.chat_window, status_window, VSplit([glyph_window, input_window])]
         )
 
+        stdin, stdout = prompt_streams()
         self.app = Application(
             layout=Layout(body),
             key_bindings=keys,
             full_screen=True,
             style=Style({}),
+            input=stdin,
+            output=stdout,
         )
         ui.app = self.app
         self.app.layout.focus(input_window)

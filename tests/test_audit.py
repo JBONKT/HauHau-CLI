@@ -6,6 +6,7 @@ import unittest
 from pathlib import Path
 
 from hauhau.audit import Audit
+from tests.markers import requires_file_modes
 
 
 class AuditTestCase(unittest.TestCase):
@@ -41,9 +42,10 @@ class TestWrite(AuditTestCase):
     def test_awkward_values_are_serialised_not_fatal(self) -> None:
         self.audit.log("odd", path=Path("/tmp/x"), value=float("nan"), blob=b"\x00\x01")
         record = json.loads(self.path.read_text(encoding="utf-8").splitlines()[0])
-        self.assertEqual(record["path"], "/tmp/x")
+        self.assertEqual(record["path"], str(Path("/tmp/x")))
         self.assertIn("blob", record)
 
+    @requires_file_modes
     def test_the_file_is_private(self) -> None:
         mode = self.path.stat().st_mode & 0o777
         self.assertEqual(mode, 0o600)

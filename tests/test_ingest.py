@@ -69,7 +69,7 @@ class TestOpenReadOnly(unittest.TestCase):
     def test_a_missing_database_names_the_path(self) -> None:
         with self.assertRaises(SourceError) as caught:
             ingest._open_ro(Path("/nonexistent/chat.db"))
-        self.assertIn("/nonexistent/chat.db", str(caught.exception))
+        self.assertIn(str(Path("/nonexistent/chat.db")), str(caught.exception))
 
     def test_a_refused_database_explains_full_disk_access(self) -> None:
         # A directory is not a database: sqlite refuses it the same way macOS

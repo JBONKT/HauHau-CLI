@@ -1,12 +1,18 @@
 """Filesystem helpers that differ by OS.
 
-P0 ships ``secure_create``. ``is_inside``, ``atomic_replace`` and
-``is_link_like`` belong to a later change.
+P0 ships ``secure_create`` and file-URL spelling. ``is_inside``,
+``atomic_replace`` and ``is_link_like`` belong to a later change.
 """
 
 from __future__ import annotations
 
 import os
+import re
+import urllib.parse
+
+from .caps import Capability, current
+
+_DRIVE_LETTER = re.compile(r"^/?([A-Za-z]:.*)$")
 
 
 def secure_create(path: str | os.PathLike[str], mode: int = 0o600) -> None:
@@ -32,3 +38,24 @@ def secure_create(path: str | os.PathLike[str], mode: int = 0o600) -> None:
             flags |= noinherit
     fd = os.open(os.fspath(path), flags, mode)
     os.close(fd)
+
+
+def normalize_file_url(url: str) -> str:
+    """The filesystem path a ``file://`` argument names.
+
+    ``file:///tmp/x`` stays ``/tmp/x`` on every OS. ``file://C:/x`` and
+    ``file:///C:/x`` stay ``/C:/x`` on POSIX, which is how the tools have
+    always spelled a drive letter there. On Windows both spellings are
+    ``C:/x``: a leading slash in front of the drive makes pathlib build
+    ``C:\\C:\\...``.
+    """
+    raw = url.strip()
+    if raw.startswith("file://"):
+        raw = urllib.parse.unquote(raw[len("file://") :])
+    normalized = raw.replace("\\", "/")
+    drive = _DRIVE_LETTER.match(normalized)
+    if drive is not None and current().has(Capability.WINDOWS):
+        return drive.group(1)
+    if re.match(r"^[A-Za-z]:", normalized):
+        return "/" + normalized
+    return raw

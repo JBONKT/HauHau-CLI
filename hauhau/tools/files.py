@@ -3,12 +3,11 @@
 from __future__ import annotations
 
 import os
-import re
 import shutil
 import time
-import urllib.parse
 from pathlib import Path
 
+from ..platform.fs import normalize_file_url
 from ..util import clip_text
 from .args import flag, integer, text
 from .base import Tool, ToolResult, fail, ok
@@ -34,9 +33,7 @@ def _resolve(path: str, workspace: str | os.PathLike | None = None) -> Path:
     # The scheme is not part of the path the filesystem wants.
     raw = path.strip()
     if raw.startswith("file://"):
-        raw = urllib.parse.unquote(raw[len("file://") :])
-        if not raw.startswith("/") and re.match(r"^[A-Za-z]:", raw):
-            raw = "/" + raw.replace("\\", "/")
+        raw = normalize_file_url(raw)
     candidate = Path(os.path.expanduser(raw))
     if not candidate.is_absolute() and workspace:
         candidate = Path(workspace).expanduser() / candidate

@@ -32,22 +32,17 @@ jobs:
   platform:
     name: test (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
-    continue-on-error: ${{ matrix.soft }}
     strategy:
       fail-fast: false
       matrix:
         include:
           - os: macos-15
-            soft: false
             bench: true
           - os: macos-15-intel
-            soft: false
             bench: true
           - os: windows-latest
-            soft: true
             bench: false
           - os: windows-11-arm
-            soft: true
             bench: false
     steps:
     - uses: actions/checkout@v4

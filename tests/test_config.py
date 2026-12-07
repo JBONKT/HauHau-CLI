@@ -16,6 +16,7 @@ from hauhau.config import (
     clamp_context_budget,
     load,
 )
+from tests.markers import requires_file_modes
 
 
 class ConfigTestCase(unittest.TestCase):
@@ -91,6 +92,7 @@ class TestMalformedFile(unittest.TestCase):
         self.assertIn("not valid TOML", str(ctx.exception))
         self.assertIn("line 1", str(ctx.exception))
 
+    @requires_file_modes
     def test_unreadable_file_raises_a_config_error(self) -> None:
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
