@@ -313,9 +313,10 @@ class DashboardTestCase(unittest.IsolatedAsyncioTestCase):
             calls.append(prefix)
             return prefix + " och gör klart"
 
-        # A long delay, so the burst below cannot finish the timer by accident
-        # even when the machine is busy.
-        with patch("hauhau.dashboard.AI_DELAY", 1.0):
+        # Longer than any pause() on a busy runner. A 1s delay expired during
+        # the last pause on macos-15-intel, so the "still typing" check saw
+        # the request it was supposed to wait for.
+        with patch("hauhau.dashboard.AI_DELAY", 60.0):
             app = make_app(propose=propose)
             async with app.run_test(size=(100, 30)) as pilot:
                 field = app.query_one("#prompt")
@@ -323,6 +324,10 @@ class DashboardTestCase(unittest.IsolatedAsyncioTestCase):
                     field.value = value
                     await pilot.pause()
                 self.assertEqual(calls, [], "nothing is asked while the typing continues")
+                timer = app._ai_timer
+                self.assertIsNotNone(timer)
+                timer.stop()
+                app._ask_model(field.value)
                 await wait_until(pilot, lambda: bool(calls), timeout=6.0)
                 self.assertEqual(calls, ["mina semesterbilder i"], calls)
 
