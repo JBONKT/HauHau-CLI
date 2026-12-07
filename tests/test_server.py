@@ -1,9 +1,13 @@
 from __future__ import annotations
 
+import contextlib
 import os
 import signal
+import socket
 import subprocess
 import tempfile
+import threading
+import time
 import unittest
 from io import StringIO
 from pathlib import Path
@@ -83,7 +87,7 @@ class FakeClient:
     def __init__(self, healthy: bool) -> None:
         self.healthy = healthy
 
-    def health(self) -> bool:
+    def health(self, timeout: float = 5.0) -> bool:
         return self.healthy
 
 
@@ -172,8 +176,10 @@ class TestFailedStartupLeavesNothingBehind(ServerTestCase):
         self.cfg.model.llama_server = str(script)
         manager = ServerManager(self.cfg)
         # Unhealthy before the spawn (so ensure() actually starts one), healthy after.
+        # The first probe asks "is anything already up?"; the second is the last
+        # look immediately before popen. Both are down, then the child answers.
         probe = mock.MagicMock()
-        probe.health.side_effect = [False, True]
+        probe.health.side_effect = [False, False, True]
         probe.chat.return_value = "unused"
         with mock.patch.object(manager, "client", return_value=probe):
             manager.ensure()
@@ -222,6 +228,24 @@ class TestRestart(ServerTestCase):
             manager.restart()
         self.assertIn("did not start", str(caught.exception))
         self.assertIn(self.cfg.model.server_url, str(caught.exception))
+
+    def test_a_timed_out_foreign_server_is_not_replaced(self) -> None:
+        # A poll that accepts and then goes silent is not a free port. Restart
+        # must not popen a second llama-server onto it.
+        class TimedOut:
+            def health(self, timeout: float = 5.0) -> bool:
+                self._health_timed_out = True
+                return False
+
+        (self.root / "model.gguf").write_text("stub")
+        self.cfg.model.startup_timeout = 0.8
+        manager = ServerManager(self.cfg)
+        with mock.patch.object(manager, "client", return_value=TimedOut()), \
+                mock.patch.object(manager, "_popen") as popen, \
+                self.assertRaises(LLMError) as caught:
+            manager.restart()
+        self.assertIn("did not start", str(caught.exception))
+        popen.assert_not_called()
 
     def test_nothing_running_still_starts_a_server(self) -> None:
         manager = ServerManager(self.cfg)
@@ -361,6 +385,223 @@ class TestObservedWindow(unittest.TestCase):
         fake.props.return_value = {"n_ctx": "not a number"}
         with mock.patch.object(manager, "client", return_value=fake):
             self.assertIsNone(manager.observe())
+
+
+class _ScriptedHealth(threading.Thread):
+    """127.0.0.1 HTTP stub. Each connection consumes the next script step.
+
+    ``("hold",)`` accepts and stays silent until the client drops.
+    ``("ok", delay)`` waits ``delay`` seconds on ``/health``, then answers
+    ``{"status": "ok"}``. ``/props`` answers a fixed window so ``observe()``
+    can be told apart from ``cfg.model.n_ctx``.
+    """
+
+    def __init__(self, steps: list[tuple]) -> None:
+        super().__init__(daemon=True)
+        self._steps = list(steps)
+        self._srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        self._srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        self._srv.bind(("127.0.0.1", 0))
+        self._srv.listen(8)
+        self._srv.settimeout(0.2)
+        self.port = self._srv.getsockname()[1]
+        self._halt = threading.Event()
+
+    @property
+    def url(self) -> str:
+        return f"http://127.0.0.1:{self.port}"
+
+    def close(self) -> None:
+        self._halt.set()
+        with contextlib.suppress(OSError):
+            self._srv.close()
+        self.join(timeout=2)
+
+    def run(self) -> None:
+        while not self._halt.is_set():
+            try:
+                conn, _ = self._srv.accept()
+            except TimeoutError:
+                continue
+            except OSError:
+                return
+            step = self._steps.pop(0) if self._steps else ("ok", 0.0)
+            try:
+                self._handle(conn, step)
+            finally:
+                with contextlib.suppress(OSError):
+                    conn.close()
+
+    def _handle(self, conn: socket.socket, step: tuple) -> None:
+        if step[0] == "hold":
+            conn.settimeout(0.2)
+            while not self._halt.is_set():
+                try:
+                    data = conn.recv(4096)
+                except TimeoutError:
+                    continue
+                except OSError:
+                    return
+                if not data:
+                    return
+            return
+        delay = float(step[1]) if len(step) > 1 else 0.0
+        conn.settimeout(1.0)
+        try:
+            request = conn.recv(4096)
+        except TimeoutError:
+            request = b""
+        except OSError:
+            return
+        path = b""
+        bits = request.split(b"\r\n", 1)[0].split()
+        if len(bits) >= 2:
+            path = bits[1]
+        if path == b"/health" and delay:
+            end = time.monotonic() + delay
+            while time.monotonic() < end:
+                if self._halt.is_set():
+                    return
+                time.sleep(0.05)
+        body = (
+            b'{"default_generation_settings":{"n_ctx":12288}}'
+            if path == b"/props"
+            else b'{"status":"ok"}'
+        )
+        raw = (
+            b"HTTP/1.0 200 OK\r\n"
+            b"Content-Type: application/json\r\n"
+            b"Content-Length: " + str(len(body)).encode("ascii") + b"\r\n"
+            b"Connection: close\r\n\r\n" + body
+        )
+        try:
+            conn.sendall(raw)
+        except OSError:
+            return
+
+
+class TestStartupHealth(ServerTestCase):
+    """A slow or stuck /health must not start a second llama-server."""
+
+    def _alive_child(self) -> mock.Mock:
+        proc = mock.Mock()
+        proc.poll.return_value = None
+        return proc
+
+    def test_health_timeout_argument_stays_optional(self) -> None:
+        self.assertTrue(FakeClient(True).health())
+        self.assertFalse(FakeClient(False).health(timeout=5))
+
+    def test_reusing_a_healthy_server_observes_its_window(self) -> None:
+        self.cfg.model.n_ctx = 4096
+        manager = ServerManager(self.cfg)
+        probe = mock.Mock()
+        probe.health.return_value = True
+        probe.props.return_value = {"default_generation_settings": {"n_ctx": 12288}}
+        with mock.patch.object(manager, "client", return_value=probe), \
+                mock.patch.object(manager, "_popen") as popen:
+            self.assertIs(manager.ensure(), probe)
+        popen.assert_not_called()
+        probe.health.assert_called_with()
+        self.assertEqual(manager.status()["n_ctx"], 12288)
+
+    def test_a_spawned_server_is_observed(self) -> None:
+        (self.root / "model.gguf").write_text("stub")
+        self.cfg.model.n_ctx = 4096
+        manager = ServerManager(self.cfg)
+        probe = mock.Mock()
+        # Down, still down on the pre-spawn recheck, then the child answers.
+        probe.health.side_effect = [False, False, True]
+        probe.props.return_value = {"default_generation_settings": {"n_ctx": 12288}}
+        with mock.patch.object(manager, "client", return_value=probe), \
+                mock.patch.object(manager, "_popen", return_value=self._alive_child()) as popen:
+            self.assertIs(manager.ensure(), probe)
+        popen.assert_called_once()
+        self.assertEqual(manager.status()["n_ctx"], 12288)
+
+    def test_a_props_failure_after_spawn_does_not_fail_startup(self) -> None:
+        (self.root / "model.gguf").write_text("stub")
+        self.cfg.model.n_ctx = 4096
+        manager = ServerManager(self.cfg)
+        probe = mock.Mock()
+        probe.health.side_effect = [False, False, True]
+        probe.props.side_effect = LLMError("no /props")
+        with mock.patch.object(manager, "client", return_value=probe), \
+                mock.patch.object(manager, "_popen", return_value=self._alive_child()):
+            self.assertIs(manager.ensure(), probe)
+        self.assertTrue(probe.props.called)
+        self.assertEqual(manager.status()["n_ctx"], 4096)
+
+    def test_a_server_that_appears_before_spawn_is_reused(self) -> None:
+        (self.root / "model.gguf").write_text("stub")
+        self.cfg.model.n_ctx = 4096
+        manager = ServerManager(self.cfg)
+        probe = mock.Mock()
+        probe.health.side_effect = [False, True]
+        probe.props.return_value = {"default_generation_settings": {"n_ctx": 7000}}
+        with mock.patch.object(manager, "client", return_value=probe), \
+                mock.patch.object(manager, "_popen", return_value=self._alive_child()) as popen:
+            self.assertIs(manager.ensure(), probe)
+        popen.assert_not_called()
+        self.assertEqual(manager.status()["n_ctx"], 7000)
+
+    def test_a_timed_out_poll_is_not_a_free_port(self) -> None:
+        # Instant stand-in for a socket that accepted and then stayed silent.
+        # ensure() must keep polling until startup_timeout and must not popen.
+        class TimedOut:
+            def health(self, timeout: float = 5.0) -> bool:
+                self._health_timed_out = True
+                return False
+
+        (self.root / "model.gguf").write_text("stub")
+        self.cfg.model.startup_timeout = 0.8
+        manager = ServerManager(self.cfg)
+        started = time.monotonic()
+        with mock.patch.object(manager, "client", return_value=TimedOut()), \
+                mock.patch.object(manager, "_popen", return_value=self._alive_child()) as popen, \
+                self.assertRaises(LLMError) as caught:
+            manager.ensure()
+        self.assertIn("did not become healthy", str(caught.exception))
+        popen.assert_not_called()
+        self.assertLess(time.monotonic() - started, 4.0)
+
+    def test_a_timed_out_poll_then_ok_does_not_spawn(self) -> None:
+        server = _ScriptedHealth([("hold",), ("ok", 0.0)])
+        server.start()
+        self.addCleanup(server.close)
+        (self.root / "model.gguf").write_text("stub")
+        self.cfg.model.server_url = server.url
+        self.cfg.model.n_ctx = 4096
+        self.cfg.model.startup_timeout = 20
+        manager = ServerManager(self.cfg)
+        started = time.monotonic()
+        with mock.patch.object(manager, "_popen", return_value=self._alive_child()) as popen:
+            client = manager.ensure()
+        elapsed = time.monotonic() - started
+        popen.assert_not_called()
+        self.assertEqual(client.base_url, server.url)
+        self.assertEqual(manager.status()["n_ctx"], 12288)
+        self.assertGreater(elapsed, 4.0)
+        self.assertLess(elapsed, 15.0)
+
+    def test_a_slow_health_within_five_seconds_does_not_spawn(self) -> None:
+        # 3s is past a 2s budget (false "not ready") and inside the 5s poll.
+        server = _ScriptedHealth([("ok", 3.0)])
+        server.start()
+        self.addCleanup(server.close)
+        (self.root / "model.gguf").write_text("stub")
+        self.cfg.model.server_url = server.url
+        self.cfg.model.n_ctx = 4096
+        self.cfg.model.startup_timeout = 8
+        manager = ServerManager(self.cfg)
+        started = time.monotonic()
+        with mock.patch.object(manager, "_popen", return_value=self._alive_child()) as popen:
+            manager.ensure()
+        elapsed = time.monotonic() - started
+        popen.assert_not_called()
+        self.assertEqual(manager.status()["n_ctx"], 12288)
+        self.assertGreater(elapsed, 2.5)
+        self.assertLess(elapsed, 7.0)
 
 
 if __name__ == "__main__":

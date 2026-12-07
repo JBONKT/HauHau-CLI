@@ -1,6 +1,10 @@
 from __future__ import annotations
 
+import contextlib
 import json
+import socket
+import threading
+import time
 import unittest
 from unittest import mock
 
@@ -365,4 +369,108 @@ class TestProxyBypass(unittest.TestCase):
 
         source = inspect.getsource(LlamaClient)
         self.assertIn("ProxyHandler({})", source)
+
+
+class _HungHealth(threading.Thread):
+    """Accept connections and never send a byte back."""
+
+    def __init__(self) -> None:
+        super().__init__(daemon=True)
+        self._srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        self._srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        self._srv.bind(("127.0.0.1", 0))
+        self._srv.listen(4)
+        self._srv.settimeout(0.2)
+        self.port = self._srv.getsockname()[1]
+        self._halt = threading.Event()
+
+    @property
+    def url(self) -> str:
+        return f"http://127.0.0.1:{self.port}"
+
+    def close(self) -> None:
+        self._halt.set()
+        with contextlib.suppress(OSError):
+            self._srv.close()
+        self.join(timeout=2)
+
+    def run(self) -> None:
+        while not self._halt.is_set():
+            try:
+                conn, _ = self._srv.accept()
+            except TimeoutError:
+                continue
+            except OSError:
+                return
+            try:
+                conn.settimeout(0.2)
+                while not self._halt.is_set():
+                    try:
+                        data = conn.recv(4096)
+                    except TimeoutError:
+                        continue
+                    except OSError:
+                        break
+                    if not data:
+                        break
+            finally:
+                with contextlib.suppress(OSError):
+                    conn.close()
+
+
+class TestHealthPoll(unittest.TestCase):
+    """/health is a startup probe. It must not borrow the 300s chat timeout."""
+
+    def test_health_uses_a_five_second_timeout(self) -> None:
+        client = LlamaClient("http://127.0.0.1:9", timeout=300)
+        with mock.patch.object(LlamaClient._OPENER, "open", side_effect=TimeoutError("slow")) as opened:
+            self.assertFalse(client.health())
+        self.assertEqual(opened.call_args.kwargs["timeout"], 5)
+        self.assertEqual(client.timeout, 300)
+        self.assertTrue(client._health_timed_out)
+
+    def test_an_explicit_health_timeout_is_what_the_socket_gets(self) -> None:
+        hung = _HungHealth()
+        hung.start()
+        self.addCleanup(hung.close)
+        client = LlamaClient(hung.url, timeout=300)
+        started = time.monotonic()
+        self.assertFalse(client.health(timeout=0.4))
+        elapsed = time.monotonic() - started
+        self.assertGreater(elapsed, 0.3)
+        self.assertLess(elapsed, 2.0)
+        self.assertTrue(client._health_timed_out)
+        self.assertEqual(client.timeout, 300)
+
+    def test_a_hung_socket_is_not_polled_for_the_chat_timeout(self) -> None:
+        # The bug: health() called urlopen with self.timeout (300s), so one
+        # stuck /health blew past the 120s startup deadline.
+        hung = _HungHealth()
+        hung.start()
+        self.addCleanup(hung.close)
+        client = LlamaClient(hung.url, timeout=300)
+        started = time.monotonic()
+        self.assertFalse(client.health())
+        elapsed = time.monotonic() - started
+        self.assertGreater(elapsed, 4.0)
+        self.assertLess(elapsed, 12.0)
+        self.assertEqual(client.timeout, 300)
+        self.assertTrue(client._health_timed_out)
+
+    def test_a_refused_port_is_not_a_timed_out_poll(self) -> None:
+        client = LlamaClient("http://127.0.0.1:9", timeout=300)
+        started = time.monotonic()
+        self.assertFalse(client.health())
+        self.assertLess(time.monotonic() - started, 2.0)
+        self.assertFalse(client._health_timed_out)
+
+    def test_chat_still_uses_the_client_timeout(self) -> None:
+        client = LlamaClient("http://127.0.0.1:9", timeout=300)
+        with (
+            mock.patch.object(LlamaClient._OPENER, "open", side_effect=TimeoutError("slow")) as opened,
+            self.assertRaises(LLMError) as caught,
+        ):
+            client.chat([{"role": "user", "content": "hej"}])
+        self.assertEqual(opened.call_args.kwargs["timeout"], 300)
+        self.assertIn("300", str(caught.exception))
 
