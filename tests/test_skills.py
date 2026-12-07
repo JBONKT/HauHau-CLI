@@ -23,6 +23,7 @@ from hauhau.skills import (
 )
 from hauhau.tools import build_registry
 from hauhau.tools import ui as ui_module
+from tests.markers import requires_macos
 
 MD = """---
 name: test-skill
@@ -527,6 +528,7 @@ class TestReviewFollowups(unittest.TestCase):
             self.assertNotIn("whose", script)
             self.assertIn("proc.windows[0]", script)
 
+    @requires_macos
     @unittest.skipUnless(shutil.which("osascript"), "JXA syntax check needs macOS")
     def test_jxa_templates_parse_as_javascript(self) -> None:
         for script in self._scripts_for_every_action():

@@ -14,7 +14,6 @@ Exits non-zero when a check fails.
 from __future__ import annotations
 
 import fcntl
-import json
 import os
 import pty
 import re
@@ -26,7 +25,8 @@ import tempfile
 import termios
 import threading
 import time
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import ThreadingHTTPServer
+from pathlib import Path
 
 try:
     import pyte
@@ -38,84 +38,19 @@ try:
 except ImportError:  # pragma: no cover
     sys.exit("this check needs textual: .venv/bin/pip install 'hauhau[tui]'")
 
+# The script's directory is sys.path[0], so the tests package is not importable
+# until the repo root is added. That has to happen before this import.
+_ROOT = Path(__file__).resolve().parents[1]
+if str(_ROOT) not in sys.path:
+    sys.path.insert(0, str(_ROOT))
+
+from tests.stub_server import ANSWER  # noqa: E402
+from tests.stub_server import TuiStub as Stub  # noqa: E402
+
 ROWS, COLS = 30, 110
-ANSWER = "Disken är 11% full."
 TYPED = "hur mycket disk"
 SUGGESTED = "hur mycket disk är det kvar och vad tar mest plats?"
 CLIPPED = re.compile(r"\(\+\d+ lines\)")
-
-
-class Stub(BaseHTTPRequestHandler):
-    """One shell tool call, then a short Markdown answer."""
-
-    protocol_version = "HTTP/1.1"
-
-    def log_message(self, *args: object) -> None:
-        pass
-
-    def do_GET(self) -> None:
-        body = b'{"status":"ok"}'
-        self.send_response(200)
-        self.send_header("Content-Type", "application/json")
-        self.send_header("Content-Length", str(len(body)))
-        self.end_headers()
-        self.wfile.write(body)
-
-    def do_POST(self) -> None:
-        length = int(self.headers.get("Content-Length") or 0)
-        request = json.loads(self.rfile.read(length) or b"{}")
-        seen_tool = any(m.get("role") == "tool" for m in request.get("messages", []))
-        self.send_response(200)
-        self.send_header("Content-Type", "text/event-stream")
-        self.send_header("Connection", "close")
-        self.end_headers()
-
-        def emit(event: dict) -> None:
-            self.wfile.write(b"data: " + json.dumps(event).encode() + b"\n\n")
-            self.wfile.flush()
-
-        if seen_tool:
-            # Three chunks, so a flush that carries only the newest one would
-            # show up as a truncated answer.
-            for chunk in (ANSWER[:12], ANSWER[12:] + "\n\n", "- 109 GB ledigt\n"):
-                emit({"choices": [{"index": 0, "delta": {"content": chunk}}]})
-                time.sleep(0.05)
-            emit({"choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]})
-        else:
-            emit(
-                {
-                    "choices": [
-                        {
-                            "index": 0,
-                            "delta": {
-                                "tool_calls": [
-                                    {
-                                        "index": 0,
-                                        "id": "c1",
-                                        "type": "function",
-                                        "function": {
-                                            "name": "shell",
-                                            "arguments": json.dumps(
-                                                {"cmd": "df -h / && du -sh ~/* | sort -rh | head -3"}
-                                            ),
-                                        },
-                                    }
-                                ]
-                            },
-                        }
-                    ]
-                }
-            )
-            emit({"choices": [{"index": 0, "delta": {}, "finish_reason": "tool_calls"}]})
-        emit(
-            {
-                "choices": [],
-                "usage": {"prompt_tokens": 812, "completion_tokens": 46},
-                "timings": {"predicted_per_second": 38.0},
-            }
-        )
-        self.wfile.write(b"data: [DONE]\n\n")
-        self.wfile.flush()
 
 
 def main() -> int:
@@ -125,7 +60,7 @@ def main() -> int:
 
     with tempfile.TemporaryDirectory() as tmp:
         config = os.path.join(tmp, "config.toml")
-        with open(config, "w") as handle:
+        with open(config, "w", encoding="utf-8") as handle:
             handle.write(
                 f'[model]\nserver_url = "http://127.0.0.1:{port}"\nmanage_server = false\n'
                 f"n_ctx = 16384\nn_threads = 7\n\n"

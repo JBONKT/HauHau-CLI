@@ -28,6 +28,8 @@ import time
 from pathlib import Path
 from typing import Any
 
+from .platform import secure_create
+
 # How often the anchor is refreshed while the log is open. 100 records is about
 # 10 ms of writing spread over a session, and it bounds what a crash can hide.
 ANCHOR_EVERY = 100
@@ -51,7 +53,7 @@ class Audit:
             # Created 0600 up front: open("a") made it 0644 from the default
             # umask and the chmod below arrived after the first lines were
             # already on disk, world-readable.
-            os.close(os.open(path, os.O_CREAT | os.O_WRONLY | os.O_CLOEXEC, 0o600))
+            secure_create(path)
             with contextlib.suppress(OSError):
                 os.chmod(path.parent, 0o700)
             self._fh = path.open("a", encoding="utf-8")
@@ -100,7 +102,7 @@ class Audit:
             return existing
         key = secrets.token_bytes(32)
         with contextlib.suppress(OSError):
-            os.close(os.open(self.key_path, os.O_CREAT | os.O_WRONLY | os.O_CLOEXEC, 0o600))
+            secure_create(self.key_path)
             with contextlib.suppress(OSError):
                 os.chmod(self.key_path, 0o600)
             self.key_path.write_bytes(key)

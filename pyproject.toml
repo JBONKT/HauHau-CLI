@@ -32,4 +32,8 @@ line-length = 120
 target-version = "py311"
 
 [tool.ruff.lint]
-select = ["E", "F", "W", "I", "UP", "B", "SIM", "C4", "PIE", "RUF"]
+select = ["E", "F", "W", "I", "UP", "B", "SIM", "C4", "PIE", "RUF", "PLW1514"]
+# PLW1514 (open without an explicit encoding) is still a preview rule in
+# ruff 0.17. `explicit-preview-rules` keeps the rest of the preview catalogue off.
+preview = true
+explicit-preview-rules = true

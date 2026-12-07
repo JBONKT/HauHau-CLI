@@ -67,6 +67,28 @@ class NeedsConfirmation(unittest.TestCase):
         self.assertTrue(needs_confirmation("shell", {"cmd": "git push"}, "/work"))
         self.assertEqual(needs_confirmation("shell", {"cmd": "ls"}, "/work"), "")
 
+    @unittest.expectedFailure
+    def test_lexical_path_check_is_latent(self) -> None:
+        """Latent. Not on the live write path.
+
+        ``tools/files.py`` decides containment with ``Path.resolve()``.
+        ``needs_confirmation`` is only called for the ``ui`` tool in
+        production, and its lexical test treats a drive-letter path as
+        relative. The same test also lets ``../x`` and
+        ``/work/../etc/hosts`` through. The fix is ``fs.is_inside()`` in a
+        later PR. Remove ``expectedFailure`` when that lands: an unexpected
+        success means the marker is stale.
+        """
+        workspace = "/work"
+        for path in (r"C:\secret.txt", "../x", "/work/../etc/hosts"):
+            reason = needs_confirmation("write_file", {"path": path}, workspace)
+            self.assertTrue(
+                reason,
+                f"{path!r} is outside {workspace!r} but needs_confirmation "
+                f"returned {reason!r}. Latent: this function is not the live "
+                "write path. Fix is fs.is_inside() in a later PR.",
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

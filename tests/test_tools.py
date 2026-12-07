@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import os
+import shlex
+import sys
 import tempfile
 import time
 import unittest
@@ -12,6 +14,7 @@ from hauhau.brain import Brain
 from hauhau.config import Config
 from hauhau.tools import build_registry
 from hauhau.tools.base import Registry, Tool, ok
+from tests.markers import requires_posix
 
 
 class ToolTestCase(unittest.TestCase):
@@ -175,6 +178,7 @@ class TestSchemaIsCompact(unittest.TestCase):
         self.assertLess(len(str(registry.schemas())), 400)
 
 
+@requires_posix
 class TestShell(ToolTestCase):
     def test_echo_captures_output_and_exit(self) -> None:
         result = self.run_tool("shell", cmd="echo hello")
@@ -303,7 +307,11 @@ class TestShell(ToolTestCase):
         self.assertTrue(denied)
 
     def test_mentioning_the_agent_is_not_starting_it(self) -> None:
-        for cmd in ("echo hauhau", "printf 'hauhau\\n' | wc -l", "python -c 'print(1)'"):
+        # This interpreter, not `python` on PATH. A login shell on a box that
+        # only has python3 otherwise exits 127. shlex.quote keeps a path that
+        # contains spaces as one argument.
+        mention = f"{shlex.quote(sys.executable)} -c 'print(1)'"
+        for cmd in ("echo hauhau", "printf 'hauhau\\n' | wc -l", mention):
             result = self.run_tool("shell", cmd=cmd)
             self.assertTrue(result.ok, f"{cmd}: {result.content}")
 
@@ -521,6 +529,7 @@ class TestToolHardening(ToolTestCase):
     side effect on disk.
     """
 
+    @requires_posix
     def test_non_utf8_output_is_kept_not_raised(self) -> None:
         # subprocess(...) with text=True raised UnicodeDecodeError after the
         # command had already run, so the work happened with no audit entry.
@@ -704,6 +713,7 @@ class TestBlastRadius(ToolTestCase):
         self.assertIn("NOT RUN", result.content)
         self.assertIn("publishes", result.content)
 
+    @requires_posix
     def test_an_irreversible_command_runs_when_the_user_agrees(self) -> None:
         # The command has to be one the gate actually stops: the old version ran
         # "echo pretends-to-push", which is not irreversible, so it passed
@@ -727,6 +737,7 @@ class TestBlastRadius(ToolTestCase):
         self.assertFalse(result.ok)
         self.assertIn("declined", result.content)
 
+    @requires_posix
     def test_a_quoted_mention_is_not_an_irreversible_command(self) -> None:
         result = self.run_tool("shell", cmd='echo "git push is what I would run"')
         self.assertTrue(result.ok, result.content)

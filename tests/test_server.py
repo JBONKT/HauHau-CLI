@@ -12,6 +12,8 @@ from unittest import mock
 from hauhau.config import Config
 from hauhau.llm import LLMError
 from hauhau.server import ServerManager, _slot_path
+from tests.markers import requires_posix
+from tests.stub_server import write_launcher
 
 
 def make_cfg(root: Path) -> Config:
@@ -137,13 +139,16 @@ class TestEnsure(ServerTestCase):
         self.assertIn("server.log", str(ctx.exception))
 
 
+@requires_posix
 class TestFailedStartupLeavesNothingBehind(ServerTestCase):
     def _stub_server(self, name: str = "stub-server") -> tuple[Path, Path]:
-        """A fake llama-server that records its pid and then blocks."""
+        """A fake llama-server that records its pid and then blocks.
+
+        The launcher is this interpreter, not a ``#!/bin/sh`` script and not
+        ``python3`` on PATH. The server manager execs that one argv[0].
+        """
         pidfile = self.root / f"{name}.pid"
-        script = self.root / name
-        script.write_text(f"#!/bin/sh\necho $$ > '{pidfile}'\nexec sleep 30\n")
-        script.chmod(0o755)
+        script = write_launcher(self.root / name, pidfile=pidfile)
         return script, pidfile
 
     def test_failed_startup_kills_the_child_it_spawned(self) -> None:
@@ -357,6 +362,7 @@ if __name__ == "__main__":
     unittest.main()
 
 
+@requires_posix
 class TestSignalHandlers(unittest.TestCase):
     """A killed CLI must not leave llama-server holding the port and the RAM."""
 

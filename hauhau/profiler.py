@@ -15,6 +15,8 @@ import shutil
 import subprocess
 from dataclasses import asdict, dataclass, field
 
+from .platform import current
+
 
 @dataclass
 class HardwareProfile:
@@ -85,8 +87,9 @@ def probe(*, include_server: bool = False) -> HardwareProfile:
     ``--profile`` and the first-run auto-tune need that answer, and they pay for
     it; every ordinary start used to pay it too.
     """
-    system = platform.system()
-    arch = platform.machine()
+    host = current()
+    system = host.system
+    arch = host.machine
     cores = os.cpu_count() or 1
     notes: list[str] = []
 
