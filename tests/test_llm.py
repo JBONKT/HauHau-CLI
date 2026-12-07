@@ -461,7 +461,10 @@ class TestHealthPoll(unittest.TestCase):
         client = LlamaClient("http://127.0.0.1:9", timeout=300)
         started = time.monotonic()
         self.assertFalse(client.health())
-        self.assertLess(time.monotonic() - started, 2.0)
+        # Port 9 is refused at once on Linux. Windows can spend a couple of
+        # seconds on the same refusal. A real /health timeout is 5s and sets
+        # the flag, so this bound stays under that.
+        self.assertLess(time.monotonic() - started, 4.5)
         self.assertFalse(client._health_timed_out)
 
     def test_chat_still_uses_the_client_timeout(self) -> None:

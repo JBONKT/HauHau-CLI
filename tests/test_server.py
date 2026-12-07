@@ -513,11 +513,15 @@ class TestStartupHealth(ServerTestCase):
         # Down, still down on the pre-spawn recheck, then the child answers.
         probe.health.side_effect = [False, False, True]
         probe.props.return_value = {"default_generation_settings": {"n_ctx": 12288}}
-        with mock.patch.object(manager, "client", return_value=probe), \
-                mock.patch.object(manager, "_popen", return_value=self._alive_child()) as popen:
-            self.assertIs(manager.ensure(), probe)
-        popen.assert_called_once()
-        self.assertEqual(manager.status()["n_ctx"], 12288)
+        try:
+            with mock.patch.object(manager, "client", return_value=probe), \
+                    mock.patch.object(manager, "_popen", return_value=self._alive_child()) as popen:
+                self.assertIs(manager.ensure(), probe)
+            popen.assert_called_once()
+            self.assertEqual(manager.status()["n_ctx"], 12288)
+        finally:
+            # Windows will not delete server.log while this process still has it open.
+            manager.stop()
 
     def test_a_props_failure_after_spawn_does_not_fail_startup(self) -> None:
         (self.root / "model.gguf").write_text("stub")
@@ -526,11 +530,14 @@ class TestStartupHealth(ServerTestCase):
         probe = mock.Mock()
         probe.health.side_effect = [False, False, True]
         probe.props.side_effect = LLMError("no /props")
-        with mock.patch.object(manager, "client", return_value=probe), \
-                mock.patch.object(manager, "_popen", return_value=self._alive_child()):
-            self.assertIs(manager.ensure(), probe)
-        self.assertTrue(probe.props.called)
-        self.assertEqual(manager.status()["n_ctx"], 4096)
+        try:
+            with mock.patch.object(manager, "client", return_value=probe), \
+                    mock.patch.object(manager, "_popen", return_value=self._alive_child()):
+                self.assertIs(manager.ensure(), probe)
+            self.assertTrue(probe.props.called)
+            self.assertEqual(manager.status()["n_ctx"], 4096)
+        finally:
+            manager.stop()
 
     def test_a_server_that_appears_before_spawn_is_reused(self) -> None:
         (self.root / "model.gguf").write_text("stub")
