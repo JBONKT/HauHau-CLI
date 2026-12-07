@@ -2,7 +2,10 @@ name: CI Test
 
 on:
   push:
-    branches: [ main ]
+    # `main` is the default. This head is listed too: a push here does not
+    # match `branches: [main]`, and the pull_request synchronize for ecf30cf
+    # created no workflow run at all (not even a startup_failure).
+    branches: [ main, cursor/p0-platform-ci-5c8e ]
   pull_request:
     branches: [ main ]
 
