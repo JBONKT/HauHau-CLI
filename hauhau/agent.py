@@ -25,6 +25,20 @@ from .skills import route_hint
 from .tools import Registry, ToolResult, fail
 from .util import estimate_messages_tokens, estimate_tokens
 
+
+def _local_date() -> str:
+    """``YYYY-MM-DD`` plus a timezone token with no spaces.
+
+    A clock would change the cached prefix every minute. ``%Z`` is one word
+    on POSIX (``UTC``, ``CEST``) and a sentence on Windows (``Pacific
+    Standard Time``), which blew the single-token date line. A name with a
+    space falls back to the numeric offset.
+    """
+    zone = time.strftime("%Z").strip()
+    if not zone or any(char.isspace() for char in zone):
+        zone = time.strftime("%z").strip() or "UTC"
+    return f"{time.strftime('%Y-%m-%d')} {zone}"
+
 # A routed skill body is injected whole in "load" mode; the cap keeps one long
 # procedure from crowding out the conversation it is supposed to serve.
 ROUTED_BODY_CHARS = 6000
@@ -408,7 +422,7 @@ class Agent:
         # Date only: a clock in the prompt changes every minute, and with it the
         # cached prefix - the first step of every turn then re-prefills the whole
         # conversation for no benefit anyone asked for.
-        parts.append(("date", f"Today: {time.strftime('%Y-%m-%d %Z')}"))
+        parts.append(("date", f"Today: {_local_date()}"))
         parts.append(
             (
                 "rules",

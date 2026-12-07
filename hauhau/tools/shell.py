@@ -16,6 +16,7 @@ import subprocess
 import time
 from collections.abc import Callable
 
+from ..platform import kill_process_group
 from ..policy import irreversible_reason
 from ..util import clip_text
 from .args import number, text
@@ -31,7 +32,7 @@ def _kill_tree(proc: subprocess.Popen) -> None:
     runs in its own session and the whole group is signalled.
     """
     with contextlib.suppress(OSError):
-        os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
+        kill_process_group(proc.pid, signal.SIGKILL)
         return
     with contextlib.suppress(OSError):
         proc.kill()

@@ -22,6 +22,8 @@ from dataclasses import dataclass, field
 from functools import wraps
 from pathlib import Path
 
+from .platform import secure_create
+
 SOURCES = ("mail", "messages", "calls", "calendar", "reminders")
 KINDS = ("email", "message", "call", "event", "reminder")
 
@@ -147,7 +149,7 @@ def _create_private(path: Path) -> None:
     the machine for the width of that window.
     """
     with contextlib.suppress(OSError):
-        os.close(os.open(path, os.O_CREAT | os.O_WRONLY | os.O_CLOEXEC, 0o600))
+        secure_create(path)
     with contextlib.suppress(OSError):
         os.chmod(path.parent, 0o700)
 

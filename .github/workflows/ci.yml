@@ -1,0 +1,76 @@
+name: CI Test
+
+on:
+  push:
+    # Feature-branch pushes are covered by pull_request. Listing this head
+    # under push as well started a second matrix; both macos-15 jobs then
+    # sat unassigned ("not acquired by Runner of type hosted").
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+
+# Job id `test` is the original ubuntu check. A matrix would rename it to
+# `test (ubuntu-latest)`, which no longer matches a branch-protection rule
+# that requires `CI Test / test`. The other four legs are extra jobs.
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+    - uses: actions/checkout@v4
+    - uses: actions/setup-python@v5
+      with:
+        python-version: "3.12"
+    - name: Install package and dev dependencies
+      run: |
+        python -m pip install --upgrade pip
+        python -m pip install -e ".[dev,tui]"
+    - name: Lint
+      run: python -m ruff check hauhau tests scripts
+    - name: Run tests
+      run: python -m unittest discover -s tests -t .
+    - name: Bench gate
+      continue-on-error: true
+      run: python scripts/bench.py --gate
+
+  platform:
+    name: test (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-15
+            bench: true
+          - os: macos-15-intel
+            bench: true
+          - os: windows-latest
+            bench: false
+          - os: windows-11-arm
+            bench: false
+    steps:
+    - uses: actions/checkout@v4
+    - uses: actions/setup-python@v5
+      with:
+        python-version: "3.12"
+    - name: Install package and dev dependencies
+      run: |
+        python -m pip install --upgrade pip
+        python -m pip install -e ".[dev,tui]"
+    - name: Lint
+      run: python -m ruff check hauhau tests scripts
+    - name: Run tests
+      run: python -m unittest discover -s tests -t .
+    - name: Bench gate
+      if: matrix.bench
+      continue-on-error: true
+      run: python scripts/bench.py --gate
+    - name: Windows import and CLI smoke
+      if: always() && runner.os == 'Windows'
+      shell: pwsh
+      run: |
+        python -c "import hauhau, hauhau.audit, hauhau.server, hauhau.journal, hauhau.brain.store, hauhau.term, hauhau.bank"
+        if ($LASTEXITCODE -ne 0) { throw "import failed: $LASTEXITCODE" }
+        python -m hauhau --version
+        if ($LASTEXITCODE -ne 0) { throw "hauhau --version exited $LASTEXITCODE" }
+        python -m hauhau --plain --profile
+        if ($LASTEXITCODE -ne 0) { throw "hauhau --plain --profile exited $LASTEXITCODE" }

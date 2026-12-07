@@ -17,6 +17,7 @@ import urllib.parse
 from pathlib import Path
 
 from .llm import LlamaClient, LLMError
+from .platform import install_exit_handlers
 
 
 def _slot_path(cfg) -> Path | None:
@@ -85,13 +86,12 @@ class ServerManager:
     def _install_signal_handlers(self) -> None:
         """Stop the server when the CLI is killed, not only when it exits.
 
-        atexit does not run on SIGTERM/SIGHUP, and the child is detached on
+        atexit does not run on SIGTERM or SIGHUP, and the child is detached on
         purpose (start_new_session), so without this it would outlive the CLI and
-        hold the port and the RAM.
+        hold the port and the RAM. Which of those signals exist is decided in
+        platform: Windows has no SIGHUP, and naming it raises.
         """
-        for sig in (signal.SIGTERM, signal.SIGHUP):
-            with contextlib.suppress(ValueError, OSError):  # not the main thread
-                signal.signal(sig, self._signal_stop)
+        install_exit_handlers(self._signal_stop)
 
     # --- helpers -------------------------------------------------------
     def client(self) -> LlamaClient:

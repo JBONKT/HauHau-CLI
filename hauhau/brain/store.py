@@ -20,6 +20,7 @@ from dataclasses import dataclass
 from functools import wraps
 from pathlib import Path
 
+from ..platform import secure_create
 from ..util import jaccard, norm_hash, normalize, tokens_of
 
 
@@ -349,7 +350,7 @@ def _create_private(path: Path) -> None:
     the machine for the width of that window.
     """
     with contextlib.suppress(OSError):
-        os.close(os.open(path, os.O_CREAT | os.O_WRONLY | os.O_CLOEXEC, 0o600))
+        secure_create(path)
     with contextlib.suppress(OSError):
         os.chmod(path.parent, 0o700)
 

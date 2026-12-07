@@ -46,11 +46,9 @@ from __future__ import annotations
 import contextlib
 import io
 import os
-import pty
 import select
 import signal
 import subprocess
-import sys
 import threading
 import time
 import warnings
@@ -64,6 +62,7 @@ from rich.console import Console as RichConsole
 from rich.text import Text
 
 from .agent import UI, Usage
+from .platform import Capability, current, kill_process_group
 from .tools import ToolResult
 from .ui import ACCENT, MUTED_HEX, result_preview, sanitize, summarize_args
 
@@ -325,6 +324,13 @@ class PtyShell:
         shell = self.shell
         argv = shell_argv(shell)
         try:
+            # pty imports termios, which Windows does not ship. Importing it
+            # at module level makes `import hauhau.term` raise
+            # ModuleNotFoundError, so `hauhau --term` never reaches the
+            # message in cli._pick_interface. supported() is false there, and
+            # this import only runs when a pty shell is actually started.
+            import pty
+
             # forkpty() in a threaded process is warned about on 3.12+: the child
             # must not allocate while another thread may hold a lock. Between the
             # fork and the exec this child only calls chdir() and execve(), and
@@ -383,7 +389,7 @@ class PtyShell:
     def _kill_group(pid: int) -> None:
         for sig in (signal.SIGTERM, signal.SIGKILL):
             try:
-                os.killpg(os.getpgid(pid), sig)
+                kill_process_group(pid, sig)
             except OSError:
                 return
             time.sleep(0.1)
@@ -1329,7 +1335,7 @@ def make_app() -> Any:
 
 def supported() -> bool:
     """Line-mode terminal needs a POSIX pty."""
-    return sys.platform != "win32" and hasattr(os, "openpty")
+    return current().has(Capability.PTY)
 
 
 __all__ = [

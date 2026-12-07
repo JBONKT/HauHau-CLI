@@ -660,6 +660,28 @@ PROMPT_STYLE = Style.from_dict(
 )
 
 
+def prompt_streams() -> tuple[Any, Any]:
+    """Input and output for prompt_toolkit.
+
+    The output is what ``create_output()`` would pick, including a real
+    Windows console. When that console does not exist (a CI step, ``pythonw``),
+    Win32Output raises ``NoConsoleScreenBufferError`` and both streams fall
+    back to dummies so the UI can still be constructed. POSIX is unchanged:
+    ``create_output()`` succeeds and the input stays the session default.
+    """
+    from prompt_toolkit.output.defaults import create_output
+
+    try:
+        return None, create_output()
+    except Exception as exc:
+        if exc.__class__.__name__ != "NoConsoleScreenBufferError":
+            raise
+        from prompt_toolkit.input import DummyInput
+        from prompt_toolkit.output import DummyOutput
+
+        return DummyInput(), DummyOutput()
+
+
 def make_prompt_session(history_path, toolbar, completer: SlashCompleter | None = None) -> PromptSession:
     bindings = KeyBindings()
 
@@ -667,6 +689,7 @@ def make_prompt_session(history_path, toolbar, completer: SlashCompleter | None 
     def _(event) -> None:  # newline without submitting
         event.current_buffer.insert_text("\n")
 
+    stdin, stdout = prompt_streams()
     return PromptSession(
         history=FileHistory(str(history_path)),
         auto_suggest=AutoSuggestFromHistory(),
@@ -676,6 +699,8 @@ def make_prompt_session(history_path, toolbar, completer: SlashCompleter | None 
         key_bindings=bindings,
         bottom_toolbar=toolbar,
         prompt_continuation=lambda width, line_number, is_soft_wrap: "… ".rjust(width),
+        input=stdin,
+        output=stdout,
     )
 
 

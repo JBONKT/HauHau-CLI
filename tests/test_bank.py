@@ -14,6 +14,7 @@ from hauhau.bank import (
     memory_content,
     stats_content,
 )
+from hauhau.cli import build_parser
 from hauhau.config import Config
 
 
@@ -36,6 +37,17 @@ def sample(**kwargs: object) -> BankSnapshot:
     }
     base.update(kwargs)
     return BankSnapshot(**base)  # type: ignore[arg-type]
+
+
+class TestBankFlag(unittest.TestCase):
+    def test_the_parser_still_has_bank(self) -> None:
+        """``hauhau --bank`` stays on the parser. A platform patch must not drop it."""
+        options = [
+            action.option_strings
+            for action in build_parser()._actions
+            if "--bank" in action.option_strings
+        ]
+        self.assertEqual(options, [["--bank"]])
 
 
 class TestCopy(unittest.TestCase):

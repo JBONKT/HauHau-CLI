@@ -15,6 +15,9 @@ import shutil
 import subprocess
 from dataclasses import asdict, dataclass, field
 
+from .platform import current
+from .platform.memory import windows_ram_gb
+
 
 @dataclass
 class HardwareProfile:
@@ -85,8 +88,9 @@ def probe(*, include_server: bool = False) -> HardwareProfile:
     ``--profile`` and the first-run auto-tune need that answer, and they pay for
     it; every ordinary start used to pay it too.
     """
-    system = platform.system()
-    arch = platform.machine()
+    host = current()
+    system = host.system
+    arch = host.machine
     cores = os.cpu_count() or 1
     notes: list[str] = []
 
@@ -95,7 +99,11 @@ def probe(*, include_server: bool = False) -> HardwareProfile:
     elif system == "Linux":
         cpu, ram_gb = _linux_info()
     else:
-        cpu, ram_gb = platform.processor() or "unknown", 0.0
+        # Windows has no sysctl and no /proc. GlobalMemoryStatusEx is the
+        # reading; 0 means the call failed and the conservative 8k context
+        # stays in force.
+        cpu = platform.processor() or "unknown"
+        ram_gb = windows_ram_gb()
 
     metal = system == "Darwin" and arch in ("arm64", "aarch64")
     if metal:

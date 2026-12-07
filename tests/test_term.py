@@ -10,6 +10,7 @@ from unittest import mock
 
 from hauhau import term as T
 from hauhau.agent import Usage
+from tests.markers import requires_pty
 
 
 class TestBlock(unittest.TestCase):
@@ -305,6 +306,7 @@ class TestTermUI(unittest.TestCase):
         self.ui.echo("hur mycket disk?")
         self.assertEqual(self.app.echoed, ["hur mycket disk?"])
 
+    @requires_pty
     def test_available_reports_textual(self) -> None:
         self.assertTrue(T.available())
         self.assertTrue(T.supported())
@@ -318,6 +320,7 @@ class TestTermUI(unittest.TestCase):
         self.assertEqual(T.MARKER_GRACE, 1.0)
 
 
+@requires_pty
 @unittest.skipUnless(shutil.which("zsh"), "zsh is not installed")
 class TestRealShell(unittest.TestCase):
     """The protocol against a real zsh - the part a double cannot prove."""
@@ -388,6 +391,7 @@ class TestRealShell(unittest.TestCase):
         self.assertIn("igen", block.output)
 
 
+@requires_pty
 @unittest.skipUnless(T.available() and T.supported(), "needs textual and a pty")
 class TestAppHeadless(unittest.IsolatedAsyncioTestCase):
     """The widget tree, driven by real key presses through Textual's pilot."""
