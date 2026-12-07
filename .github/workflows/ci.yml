@@ -7,7 +7,7 @@ on:
     # sat unassigned ("not acquired by Runner of type hosted").
     branches: [ main ]
   pull_request:
-    branches: [ main ]
+    branches: [ main, cursor/p0-platform-ci-5c8e ]
 
 # Job id `test` is the original ubuntu check. A matrix would rename it to
 # `test (ubuntu-latest)`, which no longer matches a branch-protection rule

@@ -7,7 +7,7 @@ import shutil
 import time
 from pathlib import Path
 
-from ..platform.fs import normalize_file_url
+from ..platform.fs import is_absolute_path, is_inside, normalize_file_url
 from ..util import clip_text
 from .args import flag, integer, text
 from .base import Tool, ToolResult, fail, ok
@@ -34,10 +34,13 @@ def _resolve(path: str, workspace: str | os.PathLike | None = None) -> Path:
     raw = path.strip()
     if raw.startswith("file://"):
         raw = normalize_file_url(raw)
-    candidate = Path(os.path.expanduser(raw))
-    if not candidate.is_absolute() and workspace:
-        candidate = Path(workspace).expanduser() / candidate
-    return candidate
+    expanded = os.path.expanduser(raw)
+    # ``C:\...`` and ``C:foo`` are absolute on every host. pathlib on Linux
+    # disagrees, and joining them onto the workspace created a file whose name
+    # was the Windows path.
+    if workspace and not is_absolute_path(expanded):
+        return Path(workspace).expanduser() / expanded
+    return Path(expanded)
 
 
 def _snapshot(cfg, audit, path: Path) -> None:
@@ -111,41 +114,45 @@ def build(cfg, audit, confirm=None) -> list[Tool]:
         path outside is not covered by anything, and "the model decided to edit
         ~/.zshrc" is not a decision a small model should make alone.
         """
-        workspace = Path(cfg.workspace).resolve()
         try:
-            resolved = path.resolve()
+            resolved = path.expanduser().resolve()
         except OSError:
-            return None
+            # A path we cannot resolve is not a path we can prove is inside.
+            resolved = None
         # The agent's own control plane: the config file it was started with and
         # its state directory. Both can live inside the workspace (the default
         # workspace is ~, and --config usually points into the repo), so "inside
         # the workspace" is not enough here: rewriting them needs a human.
-        owned = [Path(cfg.data_dir).expanduser().resolve()]
-        if cfg.source:
-            owned.append(Path(cfg.source).expanduser().resolve())
-        if resolved in owned or any(root in resolved.parents for root in owned):
-            if confirm is None:
-                audit.log("files.denied", path=str(resolved), why="own state or config")
-                return fail(
-                    f"{action}: NOT DONE - {resolved} is this agent's own config or state, "
-                    "which it may not rewrite. Ask the user to edit it."
-                )
-            if not confirm(f"{action} {resolved} (the agent's own config or state)"):
-                audit.log("files.declined", path=str(resolved))
-                return fail(f"{action}: NOT DONE - the user declined writing {resolved}.")
+        if resolved is not None:
+            owned = [Path(cfg.data_dir).expanduser().resolve()]
+            if cfg.source:
+                owned.append(Path(cfg.source).expanduser().resolve())
+            if resolved in owned or any(root in resolved.parents for root in owned):
+                if confirm is None:
+                    audit.log("files.denied", path=str(resolved), why="own state or config")
+                    return fail(
+                        f"{action}: NOT DONE - {resolved} is this agent's own config or state, "
+                        "which it may not rewrite. Ask the user to edit it."
+                    )
+                if not confirm(f"{action} {resolved} (the agent's own config or state)"):
+                    audit.log("files.declined", path=str(resolved))
+                    return fail(f"{action}: NOT DONE - the user declined writing {resolved}.")
+                return None
+        if resolved is not None and is_inside(path, cfg.workspace):
             return None
-        if resolved == workspace or workspace in resolved.parents:
-            return None
-        reason = f"{action} writes outside the workspace ({resolved})"
+        # resolve() of a drive path on POSIX anchors it on the cwd, so the
+        # message would name a workspace file. Show the path the caller sent.
+        shown = path if resolved is None or not path.is_absolute() else resolved
+        reason = f"{action} writes outside the workspace ({shown})"
         if confirm is None:
-            audit.log("files.denied", path=str(resolved), why="outside workspace")
+            audit.log("files.denied", path=str(shown), why="outside workspace")
             return fail(
                 f"{action}: NOT DONE - {reason} and this session has no prompt to ask. "
                 "Work inside the workspace, or ask the user in the conversation."
             )
-        if not confirm(f"{action} {resolved}"):
-            audit.log("files.declined", path=str(resolved))
-            return fail(f"{action}: NOT DONE - the user declined writing {resolved}.")
+        if not confirm(f"{action} {shown}"):
+            audit.log("files.declined", path=str(shown))
+            return fail(f"{action}: NOT DONE - the user declined writing {shown}.")
         return None
 
     def read_file(args: dict) -> ToolResult:

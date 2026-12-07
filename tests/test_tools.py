@@ -757,6 +757,44 @@ class TestBlastRadius(ToolTestCase):
         result = self.run_tool("write_file", path=str(self.root / "inside.txt"), content="x")
         self.assertTrue(result.ok, result.content)
 
+    def test_writing_via_the_real_path_of_a_symlinked_workspace_is_allowed(self) -> None:
+        real = self.root / "private"
+        real.mkdir()
+        link = self.root / "var"
+        link.symlink_to(real, target_is_directory=True)
+        self.cfg.tools.workspace = str(link)
+        result = self.run_tool("write_file", path=str(real / "notes.txt"), content="ok")
+        self.assertTrue(result.ok, result.content)
+        self.assertEqual((real / "notes.txt").read_text(encoding="utf-8"), "ok")
+
+    def test_a_symlink_out_of_the_workspace_is_refused(self) -> None:
+        outside = self.root.parent / "secret-outside.txt"
+        outside.write_text("keep", encoding="utf-8")
+        link = self.root / "link"
+        link.symlink_to(outside)
+        result = self.run_tool("write_file", path=str(link), content="hijack")
+        self.assertFalse(result.ok)
+        self.assertIn("outside the workspace", result.content)
+        self.assertEqual(outside.read_text(encoding="utf-8"), "keep")
+
+    def test_parent_traversal_is_refused(self) -> None:
+        result = self.run_tool("write_file", path="../outside-traversal.txt", content="x")
+        self.assertFalse(result.ok)
+        self.assertIn("outside the workspace", result.content)
+        self.assertFalse((self.root.parent / "outside-traversal.txt").exists())
+
+    def test_a_windows_drive_path_is_not_created_in_the_workspace(self) -> None:
+        result = self.run_tool("write_file", path=r"C:\Windows\secret.txt", content="x")
+        self.assertFalse(result.ok)
+        self.assertIn("outside the workspace", result.content)
+        self.assertFalse(any(path.name.startswith("C:") for path in self.root.iterdir()))
+
+    def test_a_drive_relative_path_is_not_created_in_the_workspace(self) -> None:
+        result = self.run_tool("write_file", path="C:foo", content="x")
+        self.assertFalse(result.ok)
+        self.assertIn("outside the workspace", result.content)
+        self.assertFalse((self.root / "C:foo").exists())
+
 
 class TestWebFetch(ToolTestCase):
     """Reading a page is a capability; being tricked by one is a vulnerability."""

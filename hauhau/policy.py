@@ -11,6 +11,8 @@ from __future__ import annotations
 
 import re
 
+from .platform.fs import is_inside
+
 # Commands whose damage outlives the session. Matched on the whole command line,
 # because "rm -rf build" and "rm -rf ~" differ by one word and only one of them
 # can be repaired from a snapshot.
@@ -81,9 +83,10 @@ def needs_confirmation(tool: str, args: dict, workspace: str) -> str:
         path = str(args.get("path") or "")
         if not path:
             return ""
-        resolved = path if path.startswith("/") else f"{workspace.rstrip('/')}/{path}"
-        if not resolved.startswith(workspace.rstrip("/") + "/") and resolved != workspace.rstrip("/"):
-            return f"writes outside the workspace ({resolved})"
+        # ``startswith("/")`` treated ``C:\...``, ``C:foo`` and ``../x`` as
+        # inside. The same helper the file tool uses decides it now.
+        if not is_inside(path, workspace):
+            return f"writes outside the workspace ({path})"
         return ""
     if tool == "shell":
         return irreversible_reason(str(args.get("cmd") or ""))

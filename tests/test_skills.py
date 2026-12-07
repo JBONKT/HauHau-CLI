@@ -308,6 +308,15 @@ class TestSkillTool(unittest.TestCase):
             result = self.run_tool("skill", name="demo", file=bad)
             self.assertFalse(result.ok, bad)
 
+    def test_a_symlinked_support_file_outside_the_folder_is_refused(self) -> None:
+        outside = self.root / "secret.txt"
+        outside.write_text("secret", encoding="utf-8")
+        link = self.root / "demo" / "escape.txt"
+        link.symlink_to(outside)
+        result = self.run_tool("skill", name="demo", file="escape.txt")
+        self.assertFalse(result.ok)
+        self.assertNotIn("secret", result.content)
+
     def test_no_skills_no_tool(self) -> None:
         empty = build_registry(self.cfg, self.audit, skills=[])
         self.assertIsNone(empty.get("skill"))

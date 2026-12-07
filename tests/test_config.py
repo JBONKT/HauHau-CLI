@@ -3,7 +3,7 @@ from __future__ import annotations
 import os
 import tempfile
 import unittest
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from unittest import mock
 
 from hauhau import config as config_mod
@@ -349,6 +349,27 @@ class TestContextClamp(unittest.TestCase):
         cfg.model.llama_server = "/tmp/definitely-not-llama-server"
         _sanity(cfg)
         self.assertEqual(cfg.model.llama_server, "llama-server")
+
+    def test_a_windows_path_inside_the_data_dir_is_refused(self) -> None:
+        cfg = Config()
+        cfg.logging.data_dir = str(PureWindowsPath("C:/data"))
+        cfg.model.llama_server = str(PureWindowsPath("c:/DATA/payload.exe"))
+        warnings = _sanity(cfg)
+        self.assertEqual(cfg.model.llama_server, "llama-server")
+        self.assertTrue(any("llama_server" in warning for warning in warnings), warnings)
+
+    def test_windows_extra_args_inside_the_data_dir_are_dropped_but_devices_stay(self) -> None:
+        cfg = Config()
+        cfg.logging.data_dir = str(PureWindowsPath("C:/data"))
+        inside = str(PureWindowsPath("c:/DATA/other.gguf"))
+        outside = str(PureWindowsPath("C:/other/model.gguf"))
+        cfg.model.extra_args = ["/dev/null", "-m", inside, "-fa", "on", outside]
+        warnings = _sanity(cfg)
+        self.assertEqual(cfg.model.extra_args, ["/dev/null", "-m", "-fa", "on", outside])
+        self.assertTrue(
+            any("extra_args" in warning and repr(inside) in warning for warning in warnings),
+            warnings,
+        )
 
 
 class TestCwdConfigIsNotTrusted(unittest.TestCase):

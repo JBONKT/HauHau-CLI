@@ -17,6 +17,9 @@ from dataclasses import MISSING, dataclass, field, fields, is_dataclass
 from pathlib import Path
 from typing import Any
 
+from .platform.caps import Capability, current
+from .platform.fs import is_absolute_path, is_inside
+
 GGUF_SEARCH_DIRS = ("~/modeller/gguf", "~/.cache/llama.cpp", "~/models", "~/.cache/hauhau/models")
 
 DEFAULT_PERSONALITY = """\
@@ -332,30 +335,21 @@ def _binary_problems(cfg: Config) -> list[str]:
     model's write scope whenever the workspace is ``~`` or a project folder. An
     agent that can write the config could otherwise choose the binary that runs
     with the next session, so a path the agent can write is refused here.
+    Drive-letter paths count, including a different case: ``c:\\DATA\\...`` is
+    the same directory as ``C:\\data``. ``/dev/`` arguments are device names,
+    not files the agent wrote, and stay.
     """
     warnings: list[str] = []
-    data_root = Path(cfg.data_dir).expanduser().resolve()
+    data_root = Path(cfg.data_dir)
     binary = (cfg.model.llama_server or "").strip()
     if not binary:
         warnings.append("model.llama_server is empty; using llama-server from $PATH")
         cfg.model.llama_server = "llama-server"
         return warnings
-    candidate = Path(binary).expanduser()
-    # A slash path is a file even when this OS does not call it absolute.
-    # ``/tmp/missing`` is absolute on POSIX and a relative-looking string on
-    # Windows; both mean "this binary", not a command on PATH.
-    names_a_file = candidate.is_absolute() or "/" in binary or "\\" in binary
-    if names_a_file:
-        resolved = candidate.resolve()
-        missing = not (resolved.is_file() and os.access(resolved, os.X_OK))
-    else:
-        found = shutil.which(binary) or ""
-        resolved = Path(found).resolve() if found else Path()
-        missing = False
-    inside = bool(resolved.parts) and resolved != Path() and data_root in resolved.parents
+    inside, missing = _binary_placement(os.path.expanduser(binary), data_root)
     if inside or missing:
         why = (
-            f"points inside the agent's own data dir ({data_root})"
+            f"points inside the agent's own data dir ({_shown_data_root(data_root)})"
             if inside
             else "is not an executable file"
         )
@@ -363,18 +357,66 @@ def _binary_problems(cfg: Config) -> list[str]:
         cfg.model.llama_server = "llama-server"
     kept: list[str] = []
     for arg in cfg.model.extra_args:
-        path = Path(arg).expanduser() if isinstance(arg, str) else None
-        if (
-            path is not None
-            and path.is_absolute()
-            and not arg.startswith("/dev/")
-            and data_root in path.resolve().parents
-        ):
+        if isinstance(arg, str) and _extra_arg_inside_data(arg, data_root):
             warnings.append(f"model.extra_args entry {arg!r} is inside the agent's data dir; dropped")
             continue
         kept.append(arg)
     cfg.model.extra_args = kept
     return warnings
+
+
+def _shown_data_root(data_root: Path) -> Path:
+    """The data dir as this host spells it, for the warning text.
+
+    A ``C:\\...`` root on Linux is not a path ``resolve`` can see; resolving it
+    would turn the warning into a relative path under the cwd.
+    """
+    if not data_root.is_absolute():
+        return data_root
+    try:
+        return data_root.resolve()
+    except OSError:
+        return data_root
+
+
+def _binary_placement(expanded: str, data_root: Path) -> tuple[bool, bool]:
+    """Whether ``expanded`` sits in the data dir, and whether a host path is missing.
+
+    A name looked up on ``$PATH`` is only refused when the file that was found
+    is inside the data dir. A drive path this kernel cannot stat is judged
+    lexically and is not reported as "missing".
+    """
+    if is_absolute_path(expanded):
+        inside = is_inside(expanded, data_root)
+        # A drive letter on POSIX is not a file this kernel can stat. A leading
+        # slash on Windows is not ``Path.is_absolute`` but still names a file,
+        # so a missing ``/tmp/...`` binary still falls back to PATH.
+        if (
+            not current().has(Capability.WINDOWS)
+            and len(expanded) >= 2
+            and expanded[0].isalpha()
+            and expanded[1] == ":"
+        ):
+            return inside, False
+        try:
+            resolved = Path(expanded).resolve()
+        except OSError:
+            return inside, True
+        missing = not (resolved.is_file() and os.access(resolved, os.X_OK))
+        return inside, missing
+    found = shutil.which(expanded)
+    if found and is_inside(found, data_root):
+        return True, False
+    return False, False
+
+
+def _extra_arg_inside_data(arg: str, data_root: Path) -> bool:
+    if arg.startswith("/dev/"):
+        return False
+    expanded = os.path.expanduser(arg)
+    if not is_absolute_path(expanded):
+        return False
+    return is_inside(expanded, data_root)
 
 
 # Prompt tokens a request spends before the conversation starts: the system

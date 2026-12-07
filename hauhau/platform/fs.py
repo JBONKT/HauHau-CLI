@@ -1,7 +1,8 @@
 """Filesystem helpers that differ by OS.
 
-P0 ships ``secure_create`` and file-URL spelling. ``is_inside``,
-``atomic_replace`` and ``is_link_like`` belong to a later change.
+``secure_create`` and file-URL spelling live here. Path containment
+(``is_inside``, ``is_absolute_path``, ``is_link_like``) is implemented in
+``contain.py`` and re-exported.
 """
 
 from __future__ import annotations
@@ -11,6 +12,15 @@ import re
 import urllib.parse
 
 from .caps import Capability, current
+from .contain import is_absolute_path, is_inside, is_link_like
+
+__all__ = [
+    "is_absolute_path",
+    "is_inside",
+    "is_link_like",
+    "normalize_file_url",
+    "secure_create",
+]
 
 _DRIVE_LETTER = re.compile(r"^/?([A-Za-z]:.*)$")
 

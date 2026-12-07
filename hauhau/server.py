@@ -18,6 +18,7 @@ from pathlib import Path
 
 from .llm import LlamaClient, LLMError
 from .platform import install_exit_handlers
+from .platform.fs import is_inside, is_link_like
 
 
 def _slot_path(cfg) -> Path | None:
@@ -31,26 +32,30 @@ def _slot_path(cfg) -> Path | None:
     if not raw:
         return None
     raw_path = Path(os.path.expanduser(raw))
-    if raw_path.is_symlink():
+    if is_link_like(raw_path):
         return None
-    path = raw_path.resolve()
     # The folder is trimmed below, so it must be a dedicated cache directory
     # inside the agent's own data dir - never a user directory like ~ or a
-    # project folder, and never reached through a symlink. A mispointed or
-    # agent-edited config must not be able to delete arbitrary files.
-    data_root = Path(cfg.data_dir).resolve()
+    # project folder, and never reached through a symlink or junction. A
+    # mispointed or agent-edited config must not be able to delete arbitrary
+    # files.
+    data_root = Path(cfg.data_dir)
+    if not is_inside(raw_path, data_root):
+        return None
     try:
-        rel = path.relative_to(data_root)
-    except ValueError:
+        path = raw_path.resolve()
+        rel = path.relative_to(data_root.resolve())
+    except (OSError, ValueError):
         return None
     # Check the components *below* the data dir on the raw path: resolve() has
     # already flattened any symlink, so testing the resolved path proved
     # nothing. Stop at the data dir, because "~" itself may be a link (/var on
     # macOS is) and refusing that would disable the cache for everybody.
-    probe = Path(os.path.expanduser(str(cfg.data_dir)))
+    # is_symlink() misses a junction; is_link_like does not.
+    probe = data_root
     for part in rel.parts:
         probe = probe / part
-        if probe.is_symlink():
+        if is_link_like(probe):
             return None
     path.mkdir(parents=True, exist_ok=True)
     # Disk is cheap, but not free: a cache per model per context size adds up,

@@ -53,6 +53,29 @@ class NeedsConfirmation(unittest.TestCase):
         self.assertTrue(needs_confirmation("write_file", {"path": "/etc/hosts"}, "/work"))
         self.assertTrue(needs_confirmation("write_file", {"path": "/worka/a.txt"}, "/work"))
 
+    def test_parent_traversal_asks(self) -> None:
+        # ``../x`` and ``/work/../etc/hosts`` used to pass the startswith check.
+        for path in ("../x", "/work/../etc/hosts"):
+            reason = needs_confirmation("write_file", {"path": path}, "/work")
+            self.assertTrue(reason, path)
+            self.assertIn(path, reason)
+
+    def test_drive_unc_and_drive_relative_paths_ask_unless_inside(self) -> None:
+        # The same three paths PR #5 marks expectedFailure on, plus the drive root.
+        for path in (r"C:\secret.txt", "../x", "/work/../etc/hosts"):
+            reason = needs_confirmation("write_file", {"path": path}, "/work")
+            self.assertTrue(reason, path)
+        self.assertTrue(needs_confirmation("edit_file", {"path": r"C:\Windows\x.txt"}, r"C:\work"))
+        self.assertEqual(needs_confirmation("write_file", {"path": r"C:\work\a.txt"}, r"C:\work"), "")
+        self.assertEqual(needs_confirmation("write_file", {"path": r"c:\WORK\a.txt"}, r"C:\work"), "")
+        self.assertTrue(needs_confirmation("write_file", {"path": "C:foo"}, r"C:\work"))
+        self.assertTrue(needs_confirmation("write_file", {"path": "C:foo"}, "/work"))
+        self.assertTrue(needs_confirmation("write_file", {"path": r"\\server\share\x"}, r"C:\work"))
+        self.assertEqual(
+            needs_confirmation("write_file", {"path": r"\\server\share\x"}, r"\\server\share"),
+            "",
+        )
+
     def test_ui_press_always_asks(self) -> None:
         # Clicking in a live app is not undoable by a snapshot, which is why the
         # tool refuses when there is no prompt to ask (see tests/test_tools.py).
@@ -67,27 +90,17 @@ class NeedsConfirmation(unittest.TestCase):
         self.assertTrue(needs_confirmation("shell", {"cmd": "git push"}, "/work"))
         self.assertEqual(needs_confirmation("shell", {"cmd": "ls"}, "/work"), "")
 
-    @unittest.expectedFailure
     def test_lexical_path_check_is_latent(self) -> None:
-        """Latent. Not on the live write path.
+        """Drive letters and ``..`` ask, even though this helper is latent.
 
-        ``tools/files.py`` decides containment with ``Path.resolve()``.
         ``needs_confirmation`` is only called for the ``ui`` tool in
-        production, and its lexical test treats a drive-letter path as
-        relative. The same test also lets ``../x`` and
-        ``/work/../etc/hosts`` through. The fix is ``fs.is_inside()`` in a
-        later PR. Remove ``expectedFailure`` when that lands: an unexpected
-        success means the marker is stale.
+        production. The live write path is ``tools/files.py``. These three
+        paths used to look inside the workspace; ``is_inside`` now refuses them.
         """
         workspace = "/work"
         for path in (r"C:\secret.txt", "../x", "/work/../etc/hosts"):
             reason = needs_confirmation("write_file", {"path": path}, workspace)
-            self.assertTrue(
-                reason,
-                f"{path!r} is outside {workspace!r} but needs_confirmation "
-                f"returned {reason!r}. Latent: this function is not the live "
-                "write path. Fix is fs.is_inside() in a later PR.",
-            )
+            self.assertTrue(reason, path)
 
 
 if __name__ == "__main__":
