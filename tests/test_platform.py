@@ -129,9 +129,17 @@ class ExitSignalTests(unittest.TestCase):
 
 
 class FileUrlTests(unittest.TestCase):
-    def test_posix_file_url_is_unchanged(self) -> None:
+    def test_an_absolute_file_url_keeps_its_path(self) -> None:
         self.assertEqual(normalize_file_url("file:///tmp/notes.txt"), "/tmp/notes.txt")
-        self.assertEqual(normalize_file_url("file://C:/Users/x"), "/C:/Users/x")
+
+    def test_a_drive_letter_is_spelled_for_this_host(self) -> None:
+        # POSIX keeps the historical /C:/ form. Windows must not, or pathlib
+        # builds C:\C:\...
+        spelled = normalize_file_url("file://C:/Users/x")
+        if current().has(Capability.WINDOWS):
+            self.assertEqual(spelled, "C:/Users/x")
+        else:
+            self.assertEqual(spelled, "/C:/Users/x")
 
     def test_windows_file_url_drops_the_slash_in_front_of_the_drive(self) -> None:
         host = Platform(system="Windows", machine="AMD64", capabilities=frozenset({Capability.WINDOWS}))
