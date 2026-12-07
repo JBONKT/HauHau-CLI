@@ -371,6 +371,9 @@ class DashboardTestCase(unittest.IsolatedAsyncioTestCase):
         """Markdown re-parses the whole answer, so a flush per token is quadratic."""
         app = make_app()
         async with app.run_test(size=(100, 30)) as pilot:
+            # Production waits 0.2s. A hosted Intel runner's pause() can take
+            # longer than that, which let the second flush through.
+            app.ui.stream_wait = 30
             app.ui.token("a few characters ")
             app.ui.flush_stream()
             await pilot.pause()
